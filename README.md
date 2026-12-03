@@ -1,0 +1,129 @@
+# Agency Portal
+
+A payroll and roster system for a StarMaker live-streaming agency, built with **Firebase** (Auth + Firestore + Hosting).
+
+- **Admin console** (`/admin`): broadcaster roster, host reports, monthly rewards and event awards, recruiters, cash flow (money in and money out).
+- **Host portal** (`/host`): hosts submit their monthly coins, live days and live hours, and follow their rewards (pending or released).
+
+The design uses white, gold and black, and works on phones as well as computers.
+
+---
+
+## How it works
+
+| Who | What they do |
+|---|---|
+| **Admin** | Adds broadcasters (or imports the Google Sheet roster as CSV), verifies or returns host reports, adds monthly rewards and event awards, releases payouts, records recruiter commissions and other money in or out. |
+| **Host** | **Signs up first** with their StarMaker **SID #** and a password. The app checks the SID # against the roster: if it matches, the account is linked to that host's User ID (e.g. `S10001`). If it doesn't match, no account is created. After that the host signs in with SID # and password. |
+
+Everything updates in real time: when a host submits a report, it appears on the admin's screen right away.
+
+### Money flow
+- **Rewards** are created as **Pending**. When the admin clicks **Release**, the reward becomes **Released** and a *money out* entry is added to Cash Flow automatically.
+- **Undo** sets a reward back to Pending and removes its Cash Flow entry.
+- **Recruiter payouts** and other income or expenses are recorded in **Cash Flow** (or with *Record payout* on the Recruiters page).
+
+---
+
+## Setup (about 10 minutes)
+
+### 1. Create the Firebase project
+1. Go to <https://console.firebase.google.com> and click **Add project**.
+2. **Build → Authentication → Get started →** enable **Email/Password**.
+3. **Build → Firestore Database → Create database** (production mode, choose a region near you, e.g. `asia-southeast1`).
+4. **Project settings (gear icon) → Your apps → Web (`</>`)**: register the app and copy the `firebaseConfig`.
+
+### 2. Configure the app
+- Paste the config into `public/js/firebase-config.js`.
+- Optional: change `AGENCY_NAME` in the same file.
+- Put your project ID in `.firebaserc`.
+
+### 3. Create the first admin
+1. **Authentication → Users → Add user**: enter your admin email and password.
+2. Copy that user's **User UID**.
+3. **Firestore → Start collection** named `admins`. Set the **Document ID** to that UID and add any field (e.g. `email` = your email).
+
+To add more admins later, repeat these steps.
+
+### 4. Deploy
+```bash
+npm install -g firebase-tools
+firebase login
+firebase deploy            # deploys the website + Firestore security rules
+```
+Your app will be live at `https://<project-id>.web.app`.
+
+To try it on your own computer first: `firebase serve` (or `npx serve public`).
+
+### 5. Put it on GitHub
+```bash
+git init
+git add .
+git commit -m "Agency Portal: admin console and host portal"
+git branch -M main
+git remote add origin https://github.com/<your-username>/agency-portal.git
+git push -u origin main
+```
+(Create the empty `agency-portal` repository on github.com first.)
+
+---
+
+## Importing the roster from Google Sheets
+1. In the MASTER ROSTER sheet: **File → Download → Comma-separated values (.csv)**.
+2. Admin console → **Broadcasters → Import CSV**.
+
+The columns it uses are USER ID, SID #, BROADCASTER NAME, RECRUITER, AUDITION DATE, STATUS, CONTRACT DATE, ORIENTATION and NEW HOST LEVEL. Rows whose SID # already exists are skipped. Dates like `12/1/2025` and `12/01/2025` are both accepted.
+
+Then click **Recruiters → Sync from roster** to create a record for every recruiter name in the roster.
+
+---
+
+## Common admin tasks
+
+| Task | Where |
+|---|---|
+| Host forgot their password | Firebase console → Authentication → delete the user, then in the app **Broadcasters → Edit → Unlink account**. The host can then sign up again. |
+| Host typed the wrong numbers | **Host Reports → Return** (with a note). The host fixes it and resubmits. |
+| Lock a month's numbers | **Host Reports → Verify**. Verified reports can't be edited by the host. |
+| Enter a report for a host | **Host Reports → Enter** |
+| See a past month | Use the month picker at the top right |
+| Export for Excel/Sheets | **Export CSV** on Broadcasters, Reports, Rewards and Cash Flow |
+
+---
+
+## Data structure (Firestore)
+
+| Collection | What's inside |
+|---|---|
+| `admins/{uid}` | One document per admin (created manually in the console) |
+| `broadcasters` | userId, sid, name, recruiter, auditionDate, status, contractDate, orientation, hostLevel, uid (set when the host signs up) |
+| `reports/{broadcasterId}_{YYYY-MM}` | month, coins, days, hours, notes, status (`submitted` / `verified` / `returned`), adminNote |
+| `rewards` | broadcasterId, month, type (`monthly` / `event`), title, amount, status (`pending` / `released`), releasedAt |
+| `recruiters` | name, contact, commissionRate, notes |
+| `transactions` | direction (`in` / `out`), date, month, category, payeeType, payeeId, payeeName, amount, status, rewardId |
+
+## Security
+`firestore.rules` ensures that:
+- only admins can read or change the roster, rewards, recruiters and cash flow;
+- a host can only see their **own** roster record, reports and rewards;
+- a host can only claim an **unclaimed** roster record whose SID # matches the one they signed up with;
+- a host can't edit a report once the admin has verified it.
+
+> If you change `HOST_EMAIL_DOMAIN` in `firebase-config.js`, update the same domain in `firestore.rules` (`isHost()`).
+
+## Project structure
+```
+public/
+  index.html        Sign in / Sign up (Host + Admin tabs)
+  admin.html        Admin console
+  host.html         Host portal
+  css/style.css     White / gold / black theme
+  js/firebase-config.js   ← your Firebase keys
+  js/firebase.js    Firebase setup, host sign-up logic
+  js/login.js       Sign-in / sign-up page
+  js/admin.js       Admin console
+  js/host.js        Host portal
+  js/ui.js          Shared helpers (modals, toasts, formatting)
+firestore.rules     Security rules
+firebase.json       Hosting + rules config
+```

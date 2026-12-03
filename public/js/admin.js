@@ -1,0 +1,771 @@
+import {
+  auth, db, onAuthStateChanged, signOut, collection, doc, onSnapshot, addDoc, setDoc, updateDoc,
+  deleteDoc, writeBatch, serverTimestamp, isAdmin, cleanSid,
+} from "./firebase.js";
+import { AGENCY_NAME } from "./firebase-config.js";
+import {
+  $, $$, esc, peso, num, toast, openModal, closeModal, confirmDialog, formValues, busy, friendlyError,
+  currentMonth, shiftMonth, monthLabel, today, fmtDate, normalizeDate, badge, parseCSV, downloadCSV, field,
+} from "./ui.js";
+
+/* ============================== State ============================== */
+const COLS = ["broadcasters", "recruiters", "reports", "rewards", "transactions"];
+const S = {
+  broadcasters: [], recruiters: [], reports: [], rewards: [], transactions: [],
+  month: currentMonth(), view: null,
+  f: { bSearch: "", bStatus: "", rSearch: "", rStatus: "", wSearch: "", wType: "", wStatus: "", cSearch: "", cDir: "", recSearch: "" },
+};
+
+const sum = (arr, f) => arr.reduce((t, x) => t + (Number(f(x)) || 0), 0);
+const norm = s => String(s || "").trim().toUpperCase();
+const find = (list, id) => S[list].find(x => x.id === id);
+const inMonth = list => S[list].filter(x => x.month === S.month);
+const userNum = id => parseInt(String(id || "").replace(/\D/g, ""), 10) || 0;
+const hostsSorted = () => [...S.broadcasters].sort((a, b) => userNum(a.userId) - userNum(b.userId) || String(a.name).localeCompare(b.name));
+const matches = (q, ...vals) => !q || vals.some(v => String(v ?? "").toLowerCase().includes(q.toLowerCase()));
+const emptyRow = (cols, text) => `<tr class="empty"><td colspan="${cols}">${esc(text)}</td></tr>`;
+const HOST_LEVELS = ["S-LEVEL", "A-LEVEL", "B-LEVEL", "C-LEVEL", "D-LEVEL"];
+const IN_CATEGORIES = ["Agency earnings", "Platform payout", "Event prize", "Other income"];
+const OUT_CATEGORIES = ["Monthly reward", "Event award", "Host salary", "Recruiter commission", "Operating expense", "Other expense"];
+
+async function run(fn, okMsg) {
+  try { await fn(); if (okMsg) toast(okMsg); }
+  catch (e) { console.error(e); toast(friendlyError(e), "error"); }
+}
+
+$$("[data-agency]").forEach(e => (e.textContent = AGENCY_NAME));
+document.title = `Admin · ${AGENCY_NAME}`;
+
+/* ============================== Auth ============================== */
+onAuthStateChanged(auth, async user => {
+  if (!user) return location.replace("index.html");
+  try {
+    if (!(await isAdmin(user.uid))) { await signOut(auth); return location.replace("index.html?e=notadmin"); }
+  } catch (e) { $("#view").innerHTML = `<div class="alert alert-bad">${esc(friendlyError(e))}</div>`; return; }
+  $("#adminEmail").textContent = user.email;
+  start();
+});
+
+let started = false;
+function start() {
+  if (started) return;
+  started = true;
+  COLS.forEach(c => onSnapshot(collection(db, c),
+    snap => { S[c] = snap.docs.map(d => ({ id: d.id, ...d.data() })); refresh(); },
+    err => toast(friendlyError(err), "error")));
+  $("#monthInput").value = S.month;
+  $("#monthInput").addEventListener("change", e => e.target.value && setMonth(e.target.value));
+  $("#prevMonth").onclick = () => setMonth(shiftMonth(S.month, -1));
+  $("#nextMonth").onclick = () => setMonth(shiftMonth(S.month, 1));
+  $("#logoutBtn").onclick = () => signOut(auth);
+  window.addEventListener("hashchange", route);
+  route();
+}
+function setMonth(m) { S.month = m; $("#monthInput").value = m; header(); refresh(); }
+
+/* ============================== Router ============================== */
+const VIEWS = {
+  dashboard:    { title: "Dashboard",    sub: "Agency overview",                       month: true,  mount: mountDashboard,    update: updateDashboard },
+  broadcasters: { title: "Broadcasters", sub: "Master roster of all hosts",            month: false, mount: mountBroadcasters, update: updateBroadcasters },
+  reports:      { title: "Host Reports", sub: "Coins, live days and live hours",       month: true,  mount: mountReports,      update: updateReports },
+  rewards:      { title: "Rewards",      sub: "Monthly rewards and event awards",      month: true,  mount: mountRewards,      update: updateRewards },
+  recruiters:   { title: "Recruiters",   sub: "Recruiters, their hosts and commissions", month: true, mount: mountRecruiters,  update: updateRecruiters },
+  cashflow:     { title: "Cash Flow",    sub: "Money in and money out",                month: true,  mount: mountCashflow,     update: updateCashflow },
+};
+function route() {
+  closeModal();
+  const key = location.hash.slice(1);
+  S.view = VIEWS[key] ? key : "dashboard";
+  $$(".nav a").forEach(a => a.classList.toggle("active", a.dataset.view === S.view));
+  header();
+  const el = $("#view");
+  const fresh = el.cloneNode(false); // drop old listeners
+  el.replaceWith(fresh);
+  VIEWS[S.view].mount(fresh);
+  VIEWS[S.view].update();
+}
+function header() {
+  const v = VIEWS[S.view];
+  $("#viewTitle").textContent = v.title;
+  $("#viewSub").textContent = v.month ? `${v.sub} · ${monthLabel(S.month)}` : v.sub;
+  $("#monthPicker").hidden = !v.month;
+}
+function refresh() { if (S.view) VIEWS[S.view].update(); }
+
+/** Binds a click handler for [data-act] buttons inside a view. */
+function onAct(el, handlers) {
+  el.addEventListener("click", e => {
+    const b = e.target.closest("[data-act]");
+    if (b && handlers[b.dataset.act]) handlers[b.dataset.act](b.dataset.id, b);
+  });
+}
+function bindFilter(id, key, update) {
+  const el = $("#" + id);
+  el.value = S.f[key];
+  el.addEventListener(el.tagName === "SELECT" ? "change" : "input", () => { S.f[key] = el.value; update(); });
+}
+
+/* ============================== Dashboard ============================== */
+function mountDashboard(el) {
+  el.innerHTML = `
+    <div class="stats six" id="dStats"></div>
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-head"><h3>Money in vs money out</h3>
+          <div class="legend"><span><i style="background:var(--gold)"></i>In</span><span><i style="background:var(--black)"></i>Out</span></div></div>
+        <div class="bars" id="dChart"></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>Top hosts by coins</h3><a href="#reports" class="link">All reports →</a></div>
+        <div id="dTop"></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h3>Pending rewards to release</h3><a href="#rewards" class="link">Manage rewards →</a></div>
+      <div class="table-wrap" id="dPending"></div>
+    </div>`;
+  onAct(el, { release: id => releaseReward(find("rewards", id)) });
+}
+function updateDashboard() {
+  const tx = inMonth("transactions").filter(t => t.status !== "pending");
+  const moneyIn = sum(tx.filter(t => t.direction === "in"), t => t.amount);
+  const moneyOut = sum(tx.filter(t => t.direction === "out"), t => t.amount);
+  const net = moneyIn - moneyOut;
+  const allPending = S.rewards.filter(r => r.status === "pending");
+  const reps = inMonth("reports");
+  const active = S.broadcasters.filter(b => b.status === "PASSED");
+  const registered = S.broadcasters.filter(b => b.uid).length;
+
+  $("#dStats").innerHTML = `
+    <div class="stat feature"><div class="stat-label">Net this month</div><div class="stat-value">${peso(net)}</div><div class="stat-foot">${peso(moneyIn)} in · ${peso(moneyOut)} out</div></div>
+    <div class="stat"><div class="stat-label">Money in</div><div class="stat-value pos">${peso(moneyIn)}</div><div class="stat-foot">Completed this month</div></div>
+    <div class="stat"><div class="stat-label">Money out</div><div class="stat-value">${peso(moneyOut)}</div><div class="stat-foot">Hosts, recruiters &amp; expenses</div></div>
+    <div class="stat goldish"><div class="stat-label">Pending rewards</div><div class="stat-value">${peso(sum(allPending, r => r.amount))}</div><div class="stat-foot">${allPending.length} waiting for release</div></div>
+    <div class="stat"><div class="stat-label">Reports in</div><div class="stat-value">${reps.length} / ${active.length}</div><div class="stat-foot">${num(sum(reps, r => r.coins))} coins · ${num(sum(reps, r => r.hours))} hrs</div></div>
+    <div class="stat"><div class="stat-label">Hosts</div><div class="stat-value">${S.broadcasters.length}</div><div class="stat-foot">${registered} registered · ${active.length} passed</div></div>`;
+
+  const months = [-5, -4, -3, -2, -1, 0].map(d => shiftMonth(S.month, d));
+  const data = months.map(m => {
+    const t = S.transactions.filter(x => x.month === m && x.status !== "pending");
+    return { m, i: sum(t.filter(x => x.direction === "in"), x => x.amount), o: sum(t.filter(x => x.direction === "out"), x => x.amount) };
+  });
+  const max = Math.max(1, ...data.flatMap(d => [d.i, d.o]));
+  $("#dChart").innerHTML = data.map(d => `
+    <div class="bar-col ${d.m === S.month ? "current" : ""}" title="${monthLabel(d.m)}: in ${peso(d.i)}, out ${peso(d.o)}">
+      <div class="bar-pair"><div class="bar in" style="height:${(d.i / max) * 100}%"></div><div class="bar out" style="height:${(d.o / max) * 100}%"></div></div>
+      <div class="bar-label">${monthLabel(d.m, true).split(" ")[0]}</div>
+    </div>`).join("");
+
+  const top = [...reps].sort((a, b) => (b.coins || 0) - (a.coins || 0)).slice(0, 6);
+  $("#dTop").innerHTML = top.length ? `
+    <table class="table table-plain"><thead><tr><th>#</th><th>Host</th><th class="num">Coins</th><th class="num">Hours</th><th class="num">Days</th></tr></thead>
+    <tbody>${top.map((r, i) => `<tr><td><span class="rank ${i === 0 ? "r1" : ""}">${i + 1}</span></td>
+      <td><div class="strong">${esc(r.name)}</div><div class="muted small">${esc(r.userId)}</div></td>
+      <td class="num strong">${num(r.coins)}</td><td class="num">${num(r.hours)}</td><td class="num">${num(r.days)}</td></tr>`).join("")}</tbody></table>`
+    : `<div class="empty-state">No reports submitted for ${monthLabel(S.month)} yet.</div>`;
+
+  const pend = [...allPending].sort((a, b) => String(a.month).localeCompare(b.month)).slice(0, 8);
+  $("#dPending").innerHTML = `<table class="table table-plain"><thead><tr><th>Host</th><th>Reward</th><th>Month</th><th class="num">Amount</th><th></th></tr></thead><tbody>
+    ${pend.length ? pend.map(r => `<tr><td class="strong">${esc(r.name)}</td><td>${badge(r.type)} ${r.title && !["Monthly reward", "Event award"].includes(r.title) ? `<span class="muted">${esc(r.title)}</span>` : ""}</td>
+      <td>${monthLabel(r.month)}</td><td class="num strong">${peso(r.amount)}</td>
+      <td class="actions"><button class="btn btn-gold btn-sm" data-act="release" data-id="${r.id}">Release</button></td></tr>`).join("")
+      : emptyRow(5, "Nothing pending — all rewards are released.")}</tbody></table>`;
+}
+
+/* ============================== Broadcasters ============================== */
+function mountBroadcasters(el) {
+  el.innerHTML = `
+    <div class="toolbar">
+      <div class="search"><input id="bSearch" placeholder="Search name, User ID, SID # or recruiter"></div>
+      <select id="bStatus"><option value="">All status</option><option>PASSED</option><option>PENDING</option><option>FAILED</option></select>
+      <div class="spacer"></div>
+      <button class="btn btn-outline" data-act="export">Export CSV</button>
+      <button class="btn btn-outline" data-act="import">Import CSV</button>
+      <button class="btn btn-gold" data-act="add">+ Add Broadcaster</button>
+    </div>
+    <div class="card p0"><div class="table-wrap"><table class="table">
+      <thead><tr><th>User ID</th><th>SID #</th><th>Broadcaster Name</th><th>Recruiter</th><th>Audition Date</th><th>Status</th><th>Contract Date</th><th>Orientation</th><th>Host Level</th><th>Account</th><th></th></tr></thead>
+      <tbody id="bBody"></tbody></table></div></div>
+    <p class="muted small" id="bCount"></p>`;
+  bindFilter("bSearch", "bSearch", updateBroadcasters);
+  bindFilter("bStatus", "bStatus", updateBroadcasters);
+  onAct(el, {
+    add: () => broadcasterModal(),
+    edit: id => broadcasterModal(find("broadcasters", id)),
+    import: () => importModal(),
+    export: () => downloadCSV(`roster-${today()}.csv`, [
+      ["USER ID", "SID #", "BROADCASTER NAME", "RECRUITER", "AUDITION DATE", "STATUS", "CONTRACT DATE", "ORIENTATION", "HOST LEVEL", "REGISTERED"],
+      ...hostsSorted().map(b => [b.userId, b.sid, b.name, b.recruiter, fmtDate(b.auditionDate), b.status, fmtDate(b.contractDate), b.orientation, b.hostLevel, b.uid ? "YES" : "NO"]),
+    ]),
+  });
+}
+function updateBroadcasters() {
+  const { bSearch: q, bStatus: st } = S.f;
+  const rows = hostsSorted().filter(b => (!st || b.status === st) && matches(q, b.name, b.userId, b.sid, b.recruiter));
+  $("#bBody").innerHTML = rows.length ? rows.map(b => `
+    <tr>
+      <td class="strong">${esc(b.userId)}</td>
+      <td class="mono">${esc(b.sid)}</td>
+      <td class="strong">${esc(b.name)}</td>
+      <td>${esc(b.recruiter || "—")}</td>
+      <td>${fmtDate(b.auditionDate)}</td>
+      <td>${badge(b.status)}</td>
+      <td>${fmtDate(b.contractDate)}</td>
+      <td>${badge(b.orientation)}</td>
+      <td>${b.hostLevel ? badge(b.hostLevel, "dark") : '<span class="muted">—</span>'}</td>
+      <td>${b.uid ? badge("Registered", "ok") : badge("Not yet", "muted")}</td>
+      <td class="actions"><button class="btn btn-outline btn-sm" data-act="edit" data-id="${b.id}">Edit</button></td>
+    </tr>`).join("") : emptyRow(11, S.broadcasters.length ? "No broadcasters match your search." : "No broadcasters yet. Add one or import your roster CSV.");
+  $("#bCount").textContent = `Showing ${rows.length} of ${S.broadcasters.length} broadcasters`;
+}
+
+function nextUserId() {
+  const max = Math.max(10000, ...S.broadcasters.map(b => userNum(b.userId)));
+  return "S" + (max + 1);
+}
+function recruiterOptions() {
+  const names = new Set([...S.recruiters.map(r => r.name), ...S.broadcasters.map(b => b.recruiter)].filter(Boolean).map(n => n.trim()));
+  return [...names].sort().map(n => `<option value="${esc(n)}">`).join("");
+}
+
+function broadcasterModal(b = null) {
+  const v = b || { userId: nextUserId(), status: "PASSED", orientation: "YES", auditionDate: today() };
+  const locked = !!b?.uid;
+  const sel = (name, opts) => `<select name="${name}">${opts.map(o => `<option ${v[name] === o ? "selected" : ""}>${o}</option>`).join("")}</select>`;
+  const m = openModal({
+    title: b ? `Edit ${b.name}` : "Add broadcaster",
+    size: "lg",
+    body: `
+      <div class="form-grid">
+        ${field("User ID", `<input name="userId" value="${esc(v.userId)}" required>`)}
+        ${field("SID # (StarMaker ID)", `<input name="sid" value="${esc(v.sid || "")}" inputmode="numeric" ${locked ? "readonly" : ""} required>`,
+          locked ? "Locked — this host already registered with this SID #." : "The host uses this to sign up and sign in.")}
+        ${field("Broadcaster name", `<input name="name" value="${esc(v.name || "")}" required>`)}
+        ${field("Recruiter", `<input name="recruiter" list="recList" value="${esc(v.recruiter || "")}"><datalist id="recList">${recruiterOptions()}</datalist>`)}
+        ${field("Audition date", `<input name="auditionDate" type="date" value="${esc(v.auditionDate || "")}">`)}
+        ${field("Status", sel("status", ["PASSED", "PENDING", "FAILED"]))}
+        ${field("Contract date", `<input name="contractDate" type="date" value="${esc(v.contractDate || "")}">`)}
+        ${field("Orientation", sel("orientation", ["YES", "NO", "PENDING"]))}
+        ${field("Host level", `<input name="hostLevel" list="lvlList" value="${esc(v.hostLevel || "")}" placeholder="e.g. S-LEVEL"><datalist id="lvlList">${HOST_LEVELS.map(l => `<option value="${l}">`).join("")}</datalist>`)}
+        ${b ? field("Account", `<div style="padding-top:8px">${b.uid ? badge("Registered", "ok") + ` <button type="button" class="linkish small" id="unlinkBtn">Unlink account</button>` : badge("Not registered yet", "muted")}</div>`) : ""}
+      </div>`,
+    footer: `${b ? `<button class="btn btn-ghost left" id="delBtn" style="color:var(--bad)">Delete</button>` : ""}
+      <button class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-gold" id="saveBtn">${b ? "Save changes" : "Add broadcaster"}</button>`,
+  });
+
+  $("#saveBtn", m).onclick = e => busy(e.target, async () => {
+    const d = formValues($(".modal-body", m));
+    d.sid = cleanSid(d.sid);
+    d.name = d.name.toUpperCase();
+    d.recruiter = d.recruiter.toUpperCase();
+    d.hostLevel = d.hostLevel.toUpperCase();
+    if (!d.userId || !d.sid || !d.name) return toast("User ID, SID # and name are required.", "error");
+    if (S.broadcasters.some(x => x.id !== b?.id && x.sid === d.sid)) return toast("Another broadcaster already uses this SID #.", "error");
+    if (S.broadcasters.some(x => x.id !== b?.id && norm(x.userId) === norm(d.userId))) return toast("Another broadcaster already uses this User ID.", "error");
+    if (b) {
+      const batch = writeBatch(db);
+      batch.update(doc(db, "broadcasters", b.id), { ...d, updatedAt: serverTimestamp() });
+      // keep the copies on reports/rewards in sync
+      const changed = ["sid", "name", "userId"].filter(k => d[k] !== b[k]);
+      if (changed.length) {
+        const patch = { sid: d.sid, name: d.name, userId: d.userId };
+        S.reports.filter(r => r.broadcasterId === b.id).forEach(r => batch.update(doc(db, "reports", r.id), patch));
+        S.rewards.filter(r => r.broadcasterId === b.id).forEach(r => batch.update(doc(db, "rewards", r.id), patch));
+      }
+      await batch.commit();
+      toast("Broadcaster updated");
+    } else {
+      await addDoc(collection(db, "broadcasters"), { ...d, uid: null, createdAt: serverTimestamp() });
+      toast(`${d.name} added — they can now sign up with SID # ${d.sid}`);
+    }
+    closeModal();
+  });
+
+  $("#delBtn", m)?.addEventListener("click", async () => {
+    if (!(await confirmDialog(`Delete ${b.name} from the roster? Their reports and rewards stay in the records.`, { okText: "Delete", danger: true }))) return;
+    run(() => deleteDoc(doc(db, "broadcasters", b.id)), "Broadcaster deleted");
+  });
+  $("#unlinkBtn", m)?.addEventListener("click", async () => {
+    if (!(await confirmDialog(`Unlink ${b.name}'s login? To let them sign up again, also delete their user in Firebase console → Authentication.`, { okText: "Unlink", danger: true }))) return;
+    run(() => updateDoc(doc(db, "broadcasters", b.id), { uid: null }), "Account unlinked");
+  });
+}
+
+function importModal() {
+  const m = openModal({
+    title: "Import roster from CSV",
+    body: `
+      <p class="muted">In Google Sheets: <b>File → Download → Comma-separated values (.csv)</b>, then choose the file here.
+      Columns used: USER ID, SID #, BROADCASTER NAME, RECRUITER, AUDITION DATE, STATUS, CONTRACT DATE, ORIENTATION, NEW HOST LEVEL.
+      Rows whose SID # is already in the roster are skipped.</p>
+      ${field("CSV file", `<input type="file" id="csvFile" accept=".csv,text/csv">`)}
+      <div id="csvPreview"></div>`,
+    footer: `<button class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-gold" id="impBtn" disabled>Import</button>`,
+  });
+  let rows = [];
+  $("#csvFile", m).onchange = async e => {
+    const file = e.target.files[0];
+    if (!file) return;
+    const data = parseCSV(await file.text());
+    const head = (data.shift() || []).map(h => h.toUpperCase().replace(/[^A-Z]/g, ""));
+    const col = (...names) => head.findIndex(h => names.includes(h));
+    const ix = {
+      userId: col("USERID"), sid: col("SID", "SIDNO", "SIDNUMBER"), name: col("BROADCASTERNAME", "NAME"),
+      recruiter: col("RECRUITER"), auditionDate: col("AUDITIONDATE"), status: col("STATUS"),
+      contractDate: col("CONTRACTDATE"), orientation: col("ORIENTATION"), hostLevel: col("NEWHOSTLEVEL", "HOSTLEVEL"),
+    };
+    if (ix.sid < 0 || ix.name < 0) { $("#csvPreview", m).innerHTML = `<div class="alert alert-bad">Couldn't find the "SID #" and "BROADCASTER NAME" columns.</div>`; return; }
+    const have = new Set(S.broadcasters.map(b => b.sid));
+    let next = userNum(nextUserId());
+    let skipped = 0;
+    rows = [];
+    for (const r of data) {
+      const get = k => (ix[k] >= 0 ? String(r[ix[k]] ?? "").trim() : "");
+      const sid = cleanSid(get("sid"));
+      if (!sid || !get("name") || have.has(sid)) { skipped++; continue; }
+      have.add(sid);
+      rows.push({
+        userId: get("userId") || "S" + next++, sid, name: get("name").toUpperCase(), recruiter: get("recruiter").toUpperCase(),
+        auditionDate: normalizeDate(get("auditionDate")), status: (get("status") || "PASSED").toUpperCase(),
+        contractDate: normalizeDate(get("contractDate")), orientation: (get("orientation") || "").toUpperCase(),
+        hostLevel: get("hostLevel").toUpperCase(), uid: null,
+      });
+    }
+    $("#csvPreview", m).innerHTML = `<div class="alert alert-ok"><b>${rows.length}</b> new broadcasters ready to import${skipped ? ` · ${skipped} skipped (blank or already in roster)` : ""}.</div>`;
+    $("#impBtn", m).disabled = !rows.length;
+  };
+  $("#impBtn", m).onclick = e => busy(e.target, async () => {
+    for (let i = 0; i < rows.length; i += 450) {
+      const batch = writeBatch(db);
+      rows.slice(i, i + 450).forEach(r => batch.set(doc(collection(db, "broadcasters")), { ...r, createdAt: serverTimestamp() }));
+      await batch.commit();
+    }
+    toast(`Imported ${rows.length} broadcasters`);
+    closeModal();
+  }, "Importing…");
+}
+
+/* ============================== Reports ============================== */
+function mountReports(el) {
+  el.innerHTML = `
+    <div class="chips" id="rChips"></div>
+    <div class="toolbar">
+      <div class="search"><input id="rSearch" placeholder="Search host or User ID"></div>
+      <select id="rStatus"><option value="">All</option><option value="submitted">For review</option><option value="verified">Verified</option><option value="returned">Returned</option><option value="missing">Not submitted</option></select>
+      <div class="spacer"></div>
+      <button class="btn btn-outline" data-act="export">Export CSV</button>
+    </div>
+    <div class="card p0"><div class="table-wrap"><table class="table">
+      <thead><tr><th>User ID</th><th>Host</th><th class="num">Coins</th><th class="num">Live days</th><th class="num">Live hours</th><th>Last update</th><th>Status</th><th></th></tr></thead>
+      <tbody id="rBody"></tbody></table></div></div>`;
+  bindFilter("rSearch", "rSearch", updateReports);
+  bindFilter("rStatus", "rStatus", updateReports);
+  onAct(el, {
+    edit: id => reportModal(find("broadcasters", id)),
+    verify: id => { const r = find("reports", id); run(() => updateDoc(doc(db, "reports", id), { status: "verified", verifiedAt: serverTimestamp() }), `${r.name}'s report verified`); },
+    unverify: id => run(() => updateDoc(doc(db, "reports", id), { status: "submitted" }), "Report re-opened"),
+    return: id => returnModal(find("reports", id)),
+    reward: id => rewardModal(null, { broadcasterId: id, type: "monthly", title: "Monthly reward" }),
+    export: () => downloadCSV(`reports-${S.month}.csv`, [
+      ["MONTH", "USER ID", "SID #", "HOST", "COINS", "LIVE DAYS", "LIVE HOURS", "STATUS", "HOST NOTE", "ADMIN NOTE"],
+      ...reportRows().filter(x => x.r).map(({ b, r }) => [S.month, b.userId, b.sid, b.name, r.coins, r.days, r.hours, r.status, r.notes, r.adminNote]),
+    ]),
+  });
+}
+function reportRows() {
+  const reps = inMonth("reports");
+  const ids = new Set(reps.map(r => r.broadcasterId));
+  return hostsSorted()
+    .filter(b => b.status === "PASSED" || ids.has(b.id))
+    .map(b => ({ b, r: reps.find(r => r.broadcasterId === b.id) }));
+}
+function updateReports() {
+  const all = reportRows();
+  const reps = all.filter(x => x.r).map(x => x.r);
+  $("#rChips").innerHTML = `
+    <span class="chip">Submitted <b>${reps.length}</b> / ${all.length}</span>
+    <span class="chip">For review <b>${reps.filter(r => r.status === "submitted").length}</b></span>
+    <span class="chip">Verified <b>${reps.filter(r => r.status === "verified").length}</b></span>
+    <span class="chip">Total coins <b>${num(sum(reps, r => r.coins))}</b></span>
+    <span class="chip">Total live hours <b>${num(sum(reps, r => r.hours))}</b></span>`;
+  const { rSearch: q, rStatus: st } = S.f;
+  const rows = all.filter(({ b, r }) => matches(q, b.name, b.userId, b.sid) && (!st || (r ? r.status : "missing") === st));
+  $("#rBody").innerHTML = rows.length ? rows.map(({ b, r }) => {
+    const upd = r?.updatedAt?.toDate ? r.updatedAt.toDate().toLocaleString("en-PH", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "—";
+    let acts = "";
+    if (!r) acts = `<button class="btn btn-outline btn-sm" data-act="edit" data-id="${b.id}">Enter</button>`;
+    else {
+      if (r.status === "submitted") acts += `<button class="btn btn-gold btn-sm" data-act="verify" data-id="${r.id}">Verify</button><button class="btn btn-outline btn-sm" data-act="return" data-id="${r.id}">Return</button>`;
+      if (r.status === "verified") acts += `<button class="btn btn-outline btn-sm" data-act="unverify" data-id="${r.id}">Re-open</button>`;
+      acts += `<button class="btn btn-outline btn-sm" data-act="edit" data-id="${b.id}">Edit</button><button class="btn btn-dark btn-sm" data-act="reward" data-id="${b.id}">+ Reward</button>`;
+    }
+    return `<tr>
+      <td class="strong">${esc(b.userId)}</td>
+      <td><div class="strong">${esc(b.name)}</div>${r?.notes ? `<div class="muted small" title="${esc(r.notes)}">“${esc(r.notes.slice(0, 40))}${r.notes.length > 40 ? "…" : ""}”</div>` : ""}</td>
+      <td class="num strong">${r ? num(r.coins) : "—"}</td><td class="num">${r ? num(r.days) : "—"}</td><td class="num">${r ? num(r.hours) : "—"}</td>
+      <td class="muted">${upd}</td><td>${badge(r ? r.status : "missing")}</td>
+      <td><div class="actions">${acts}</div></td></tr>`;
+  }).join("") : emptyRow(8, "No hosts match.");
+}
+function reportModal(b) {
+  const id = `${b.id}_${S.month}`;
+  const r = find("reports", id) || { coins: 0, days: 0, hours: 0, status: "verified" };
+  const m = openModal({
+    title: `${b.name} · ${monthLabel(S.month)}`,
+    body: `
+      <div class="form-grid">
+        ${field("Coins", `<input name="coins" type="number" min="0" step="1" value="${r.coins}">`)}
+        ${field("Live days", `<input name="days" type="number" min="0" max="31" step="1" value="${r.days}">`)}
+        ${field("Live hours", `<input name="hours" type="number" min="0" step="0.1" value="${r.hours}">`)}
+        ${field("Status", `<select name="status">${["submitted", "verified", "returned"].map(s => `<option value="${s}" ${r.status === s ? "selected" : ""}>${{ submitted: "For review", verified: "Verified", returned: "Returned" }[s]}</option>`).join("")}</select>`)}
+        <div class="full">${field("Note to host", `<textarea name="adminNote">${esc(r.adminNote || "")}</textarea>`)}</div>
+      </div>
+      ${r.notes ? `<p class="muted small">Host note: “${esc(r.notes)}”</p>` : ""}`,
+    footer: `<button class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-gold" id="saveBtn">Save report</button>`,
+  });
+  $("#saveBtn", m).onclick = e => busy(e.target, async () => {
+    const d = formValues($(".modal-body", m));
+    await setDoc(doc(db, "reports", id), {
+      ...d, broadcasterId: b.id, sid: b.sid, userId: b.userId, name: b.name, month: S.month,
+      updatedAt: serverTimestamp(), ...(find("reports", id) ? {} : { createdAt: serverTimestamp(), enteredBy: "admin" }),
+    }, { merge: true });
+    toast("Report saved");
+    closeModal();
+  });
+}
+function returnModal(r) {
+  const m = openModal({
+    title: `Return report to ${r.name}`,
+    size: "sm",
+    body: `${field("What should the host fix?", `<textarea name="adminNote" placeholder="e.g. Coins don't match the StarMaker screenshot">${esc(r.adminNote || "")}</textarea>`)}`,
+    footer: `<button class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-dark" id="okBtn">Return to host</button>`,
+  });
+  $("#okBtn", m).onclick = e => busy(e.target, async () => {
+    await updateDoc(doc(db, "reports", r.id), { status: "returned", adminNote: $("[name=adminNote]", m).value.trim() });
+    toast("Report returned to host");
+    closeModal();
+  });
+}
+
+/* ============================== Rewards ============================== */
+function mountRewards(el) {
+  el.innerHTML = `
+    <div class="stats" id="wStats"></div>
+    <div class="toolbar">
+      <div class="search"><input id="wSearch" placeholder="Search host or reward"></div>
+      <select id="wType"><option value="">All types</option><option value="monthly">Monthly reward</option><option value="event">Event award</option></select>
+      <select id="wStatus"><option value="">All status</option><option value="pending">Pending</option><option value="released">Released</option></select>
+      <div class="spacer"></div>
+      <button class="btn btn-outline" data-act="export">Export CSV</button>
+      <button class="btn btn-gold" data-act="add">+ Add Reward</button>
+    </div>
+    <div class="card p0"><div class="table-wrap"><table class="table">
+      <thead><tr><th>Host</th><th>Type</th><th>Title</th><th class="num">Amount</th><th>Status</th><th>Released</th><th>Notes</th><th></th></tr></thead>
+      <tbody id="wBody"></tbody></table></div></div>`;
+  bindFilter("wSearch", "wSearch", updateRewards);
+  bindFilter("wType", "wType", updateRewards);
+  bindFilter("wStatus", "wStatus", updateRewards);
+  onAct(el, {
+    add: () => rewardModal(),
+    edit: id => rewardModal(find("rewards", id)),
+    release: id => releaseReward(find("rewards", id)),
+    undo: id => undoRelease(find("rewards", id)),
+    export: () => downloadCSV(`rewards-${S.month}.csv`, [
+      ["MONTH", "USER ID", "SID #", "HOST", "TYPE", "TITLE", "AMOUNT", "STATUS", "RELEASED", "NOTES"],
+      ...inMonth("rewards").map(r => [r.month, r.userId, r.sid, r.name, r.type, r.title, r.amount, r.status, r.releasedAt || "", r.notes || ""]),
+    ]),
+  });
+}
+function updateRewards() {
+  const rw = inMonth("rewards");
+  const pend = rw.filter(r => r.status === "pending"), rel = rw.filter(r => r.status === "released");
+  $("#wStats").innerHTML = `
+    <div class="stat feature"><div class="stat-label">Total rewards</div><div class="stat-value">${peso(sum(rw, r => r.amount))}</div><div class="stat-foot">${rw.length} rewards this month</div></div>
+    <div class="stat goldish"><div class="stat-label">Pending</div><div class="stat-value">${peso(sum(pend, r => r.amount))}</div><div class="stat-foot">${pend.length} not yet released</div></div>
+    <div class="stat"><div class="stat-label">Released</div><div class="stat-value pos">${peso(sum(rel, r => r.amount))}</div><div class="stat-foot">${rel.length} paid out</div></div>
+    <div class="stat"><div class="stat-label">Event awards</div><div class="stat-value">${peso(sum(rw.filter(r => r.type === "event"), r => r.amount))}</div><div class="stat-foot">${rw.filter(r => r.type === "event").length} awards</div></div>`;
+  const { wSearch: q, wType: t, wStatus: st } = S.f;
+  const rows = rw.filter(r => (!t || r.type === t) && (!st || r.status === st) && matches(q, r.name, r.userId, r.title))
+    .sort((a, b) => (a.status === b.status ? String(a.name).localeCompare(b.name) : a.status === "pending" ? -1 : 1));
+  $("#wBody").innerHTML = rows.length ? rows.map(r => `
+    <tr>
+      <td><div class="strong">${esc(r.name)}</div><div class="muted small">${esc(r.userId)}</div></td>
+      <td>${badge(r.type)}</td><td class="wrap">${esc(r.title || "—")}</td>
+      <td class="num strong">${peso(r.amount)}</td><td>${badge(r.status)}</td>
+      <td>${fmtDate(r.releasedAt)}</td><td class="wrap muted">${esc(r.notes || "")}</td>
+      <td><div class="actions">
+        ${r.status === "pending" ? `<button class="btn btn-gold btn-sm" data-act="release" data-id="${r.id}">Release</button>` : `<button class="btn btn-outline btn-sm" data-act="undo" data-id="${r.id}">Undo</button>`}
+        <button class="btn btn-outline btn-sm" data-act="edit" data-id="${r.id}">Edit</button></div></td>
+    </tr>`).join("") : emptyRow(8, rw.length ? "No rewards match your filters." : `No rewards for ${monthLabel(S.month)} yet.`);
+}
+function rewardModal(r = null, preset = {}) {
+  const v = r || { type: "monthly", title: "Monthly reward", month: S.month, amount: "", ...preset };
+  const m = openModal({
+    title: r ? "Edit reward" : "Add reward",
+    body: `
+      <div class="form-grid">
+        <div class="full">${field("Host", `<select name="broadcasterId" required ${r ? "disabled" : ""}><option value="">Select host…</option>
+          ${hostsSorted().map(b => `<option value="${b.id}" ${v.broadcasterId === b.id ? "selected" : ""}>${esc(b.name)} · ${esc(b.userId)}</option>`).join("")}</select>`)}</div>
+        ${field("Type", `<select name="type"><option value="monthly" ${v.type === "monthly" ? "selected" : ""}>Monthly reward</option><option value="event" ${v.type === "event" ? "selected" : ""}>Event award</option></select>`)}
+        ${field("Month", `<input name="month" type="month" value="${esc(v.month)}" required>`)}
+        ${field("Title", `<input name="title" value="${esc(v.title || "")}" placeholder="e.g. Christmas PK Event – 1st place">`)}
+        ${field("Amount (₱)", `<input name="amount" type="number" min="0" step="0.01" value="${esc(v.amount)}" required>`)}
+        <div class="full">${field("Notes", `<textarea name="notes" placeholder="Optional — visible to the host">${esc(v.notes || "")}</textarea>`)}</div>
+      </div>
+      ${r?.status === "released" ? `<div class="alert alert-warn">Already released — changing the amount also updates the Cash Flow record.</div>` : ""}`,
+    footer: `${r ? `<button class="btn btn-ghost left" id="delBtn" style="color:var(--bad)">Delete</button>` : ""}
+      <button class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-gold" id="saveBtn">${r ? "Save" : "Add reward"}</button>`,
+  });
+  $("[name=type]", m).onchange = e => {
+    const t = $("[name=title]", m);
+    if (!t.value || t.value === "Monthly reward") t.value = e.target.value === "monthly" ? "Monthly reward" : "";
+  };
+  $("#saveBtn", m).onclick = e => busy(e.target, async () => {
+    const d = formValues($(".modal-body", m));
+    const b = find("broadcasters", r ? r.broadcasterId : d.broadcasterId);
+    if (!r && !b) return toast("Please select a host.", "error");
+    if (!(d.amount > 0)) return toast("Enter an amount greater than 0.", "error");
+    delete d.broadcasterId;
+    if (r) {
+      const batch = writeBatch(db);
+      batch.update(doc(db, "rewards", r.id), { ...d, updatedAt: serverTimestamp() });
+      S.transactions.filter(t => t.rewardId === r.id).forEach(t => batch.update(doc(db, "transactions", t.id), { amount: d.amount, notes: d.title }));
+      await batch.commit();
+      toast("Reward updated");
+    } else {
+      await addDoc(collection(db, "rewards"), {
+        ...d, broadcasterId: b.id, sid: b.sid, userId: b.userId, name: b.name,
+        status: "pending", createdAt: serverTimestamp(),
+      });
+      toast("Reward added as pending");
+    }
+    closeModal();
+  });
+  $("#delBtn", m)?.addEventListener("click", async () => {
+    if (!(await confirmDialog("Delete this reward? Its Cash Flow record is removed too.", { okText: "Delete", danger: true }))) return;
+    run(async () => {
+      const batch = writeBatch(db);
+      batch.delete(doc(db, "rewards", r.id));
+      S.transactions.filter(t => t.rewardId === r.id).forEach(t => batch.delete(doc(db, "transactions", t.id)));
+      await batch.commit();
+    }, "Reward deleted");
+  });
+}
+async function releaseReward(r) {
+  if (!r) return;
+  if (!(await confirmDialog(`Release ${peso(r.amount)} to ${r.name}? It will be recorded as money out today.`, { okText: "Release" }))) return;
+  run(async () => {
+    const batch = writeBatch(db);
+    batch.update(doc(db, "rewards", r.id), { status: "released", releasedAt: today() });
+    batch.set(doc(collection(db, "transactions")), {
+      direction: "out", category: r.type === "event" ? "Event award" : "Monthly reward",
+      payeeType: "host", payeeId: r.broadcasterId, payeeName: r.name,
+      amount: Number(r.amount) || 0, date: today(), month: today().slice(0, 7),
+      status: "completed", rewardId: r.id, notes: r.title || "", createdAt: serverTimestamp(),
+    });
+    await batch.commit();
+  }, `Released ${peso(r.amount)} to ${r.name}`);
+}
+async function undoRelease(r) {
+  if (!(await confirmDialog(`Mark ${r.name}'s reward as pending again? The money-out record will be removed.`, { okText: "Mark pending" }))) return;
+  run(async () => {
+    const batch = writeBatch(db);
+    batch.update(doc(db, "rewards", r.id), { status: "pending", releasedAt: null });
+    S.transactions.filter(t => t.rewardId === r.id).forEach(t => batch.delete(doc(db, "transactions", t.id)));
+    await batch.commit();
+  }, "Reward set back to pending");
+}
+
+/* ============================== Recruiters ============================== */
+function mountRecruiters(el) {
+  el.innerHTML = `
+    <div class="toolbar">
+      <div class="search"><input id="recSearch" placeholder="Search recruiter"></div>
+      <div class="spacer"></div>
+      <button class="btn btn-outline" data-act="sync" title="Create recruiter records for every recruiter name used in the roster">Sync from roster</button>
+      <button class="btn btn-gold" data-act="add">+ Add Recruiter</button>
+    </div>
+    <div class="card p0"><div class="table-wrap"><table class="table">
+      <thead><tr><th>Recruiter</th><th>Contact</th><th class="num">Commission</th><th class="num">Hosts</th><th class="num">Hosts' coins</th><th class="num">Paid this month</th><th class="num">Pending</th><th class="num">Paid all-time</th><th></th></tr></thead>
+      <tbody id="recBody"></tbody></table></div></div>`;
+  bindFilter("recSearch", "recSearch", updateRecruiters);
+  onAct(el, {
+    add: () => recruiterModal(),
+    edit: id => recruiterModal(find("recruiters", id)),
+    hosts: id => hostsOfModal(find("recruiters", id)),
+    pay: id => { const r = find("recruiters", id); txModal(null, { direction: "out", category: "Recruiter commission", payeeType: "recruiter", payeeId: r.id }); },
+    sync: async () => {
+      const have = new Set(S.recruiters.map(r => norm(r.name)));
+      const missing = [...new Set(S.broadcasters.map(b => norm(b.recruiter)).filter(n => n && !have.has(n)))];
+      if (!missing.length) return toast("All roster recruiters are already listed.");
+      run(async () => {
+        const batch = writeBatch(db);
+        missing.forEach(name => batch.set(doc(collection(db, "recruiters")), { name, contact: "", commissionRate: 0, notes: "", createdAt: serverTimestamp() }));
+        await batch.commit();
+      }, `Added ${missing.length} recruiters from the roster`);
+    },
+  });
+}
+function updateRecruiters() {
+  const q = S.f.recSearch;
+  const reps = inMonth("reports");
+  const rows = [...S.recruiters].sort((a, b) => String(a.name).localeCompare(b.name)).filter(r => matches(q, r.name, r.contact));
+  $("#recBody").innerHTML = rows.length ? rows.map(r => {
+    const hosts = S.broadcasters.filter(b => norm(b.recruiter) === norm(r.name));
+    const ids = new Set(hosts.map(h => h.id));
+    const tx = S.transactions.filter(t => t.payeeType === "recruiter" && t.payeeId === r.id);
+    const done = tx.filter(t => t.status !== "pending");
+    return `<tr>
+      <td class="strong">${esc(r.name)}</td><td>${esc(r.contact || "—")}</td>
+      <td class="num">${r.commissionRate ? num(r.commissionRate) + "%" : "—"}</td>
+      <td class="num"><button class="linkish" data-act="hosts" data-id="${r.id}">${hosts.length}</button></td>
+      <td class="num">${num(sum(reps.filter(x => ids.has(x.broadcasterId)), x => x.coins))}</td>
+      <td class="num strong">${peso(sum(done.filter(t => t.month === S.month), t => t.amount))}</td>
+      <td class="num">${peso(sum(tx.filter(t => t.status === "pending"), t => t.amount))}</td>
+      <td class="num">${peso(sum(done, t => t.amount))}</td>
+      <td><div class="actions"><button class="btn btn-dark btn-sm" data-act="pay" data-id="${r.id}">Record payout</button><button class="btn btn-outline btn-sm" data-act="edit" data-id="${r.id}">Edit</button></div></td>
+    </tr>`;
+  }).join("") : emptyRow(9, S.recruiters.length ? "No recruiters match." : "No recruiters yet. Click “Sync from roster” to add everyone from the broadcaster list.");
+}
+function recruiterModal(r = null) {
+  const v = r || { name: "", contact: "", commissionRate: 0, notes: "" };
+  const m = openModal({
+    title: r ? `Edit ${r.name}` : "Add recruiter",
+    body: `<div class="form-grid">
+      ${field("Name", `<input name="name" value="${esc(v.name)}" required>`, "Must match the RECRUITER name used in the roster.")}
+      ${field("Contact", `<input name="contact" value="${esc(v.contact || "")}" placeholder="Phone / GCash / FB">`)}
+      ${field("Commission rate (%)", `<input name="commissionRate" type="number" min="0" max="100" step="0.1" value="${esc(v.commissionRate || 0)}">`, "For your reference when recording payouts.")}
+      <div class="full">${field("Notes", `<textarea name="notes">${esc(v.notes || "")}</textarea>`)}</div></div>`,
+    footer: `${r ? `<button class="btn btn-ghost left" id="delBtn" style="color:var(--bad)">Delete</button>` : ""}
+      <button class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-gold" id="saveBtn">Save</button>`,
+  });
+  $("#saveBtn", m).onclick = e => busy(e.target, async () => {
+    const d = formValues($(".modal-body", m));
+    d.name = d.name.toUpperCase();
+    if (!d.name) return toast("Name is required.", "error");
+    if (S.recruiters.some(x => x.id !== r?.id && norm(x.name) === d.name)) return toast("A recruiter with this name already exists.", "error");
+    if (r) await updateDoc(doc(db, "recruiters", r.id), d);
+    else await addDoc(collection(db, "recruiters"), { ...d, createdAt: serverTimestamp() });
+    toast("Recruiter saved");
+    closeModal();
+  });
+  $("#delBtn", m)?.addEventListener("click", async () => {
+    if (!(await confirmDialog(`Delete recruiter ${r.name}? Payout history stays in Cash Flow.`, { okText: "Delete", danger: true }))) return;
+    run(() => deleteDoc(doc(db, "recruiters", r.id)), "Recruiter deleted");
+  });
+}
+function hostsOfModal(r) {
+  const hosts = hostsSorted().filter(b => norm(b.recruiter) === norm(r.name));
+  openModal({
+    title: `${r.name}'s hosts`,
+    body: hosts.length ? `<table class="table table-plain"><thead><tr><th>User ID</th><th>Host</th><th>Status</th><th>Contract</th></tr></thead><tbody>
+      ${hosts.map(b => `<tr><td>${esc(b.userId)}</td><td class="strong">${esc(b.name)}</td><td>${badge(b.status)}</td><td>${fmtDate(b.contractDate)}</td></tr>`).join("")}</tbody></table>`
+      : `<div class="empty-state">No hosts in the roster list this recruiter.</div>`,
+    footer: `<button class="btn btn-dark" data-close>Close</button>`,
+  });
+}
+
+/* ============================== Cash flow ============================== */
+function mountCashflow(el) {
+  el.innerHTML = `
+    <div class="stats" id="cStats"></div>
+    <div class="toolbar">
+      <div class="search"><input id="cSearch" placeholder="Search payee, category or note"></div>
+      <select id="cDir"><option value="">In &amp; out</option><option value="in">Money in</option><option value="out">Money out</option></select>
+      <div class="spacer"></div>
+      <button class="btn btn-outline" data-act="export">Export CSV</button>
+      <button class="btn btn-outline" data-act="addIn">+ Money In</button>
+      <button class="btn btn-gold" data-act="addOut">+ Money Out</button>
+    </div>
+    <div class="card p0"><div class="table-wrap"><table class="table">
+      <thead><tr><th>Date</th><th>Type</th><th>Category</th><th>Payee / Source</th><th class="num">Amount</th><th>Status</th><th>Notes</th><th></th></tr></thead>
+      <tbody id="cBody"></tbody></table></div></div>`;
+  bindFilter("cSearch", "cSearch", updateCashflow);
+  bindFilter("cDir", "cDir", updateCashflow);
+  onAct(el, {
+    addIn: () => txModal(null, { direction: "in" }),
+    addOut: () => txModal(null, { direction: "out" }),
+    edit: id => txModal(find("transactions", id)),
+    complete: id => run(() => updateDoc(doc(db, "transactions", id), { status: "completed" }), "Marked as completed"),
+    export: () => downloadCSV(`cashflow-${S.month}.csv`, [
+      ["DATE", "TYPE", "CATEGORY", "PAYEE", "AMOUNT", "STATUS", "NOTES"],
+      ...inMonth("transactions").map(t => [t.date, t.direction, t.category, t.payeeName, (t.direction === "out" ? -1 : 1) * t.amount, t.status, t.notes || ""]),
+    ]),
+  });
+}
+function updateCashflow() {
+  const tx = inMonth("transactions");
+  const done = tx.filter(t => t.status !== "pending");
+  const i = sum(done.filter(t => t.direction === "in"), t => t.amount), o = sum(done.filter(t => t.direction === "out"), t => t.amount);
+  const pend = tx.filter(t => t.status === "pending");
+  $("#cStats").innerHTML = `
+    <div class="stat feature"><div class="stat-label">Net</div><div class="stat-value">${peso(i - o)}</div><div class="stat-foot">${monthLabel(S.month)}</div></div>
+    <div class="stat"><div class="stat-label">Money in</div><div class="stat-value pos">${peso(i)}</div><div class="stat-foot">${done.filter(t => t.direction === "in").length} entries</div></div>
+    <div class="stat"><div class="stat-label">Money out</div><div class="stat-value">${peso(o)}</div><div class="stat-foot">${done.filter(t => t.direction === "out").length} entries</div></div>
+    <div class="stat goldish"><div class="stat-label">Pending</div><div class="stat-value">${peso(sum(pend, t => t.amount))}</div><div class="stat-foot">${pend.length} not yet completed</div></div>`;
+  const { cSearch: q, cDir: dir } = S.f;
+  const rows = tx.filter(t => (!dir || t.direction === dir) && matches(q, t.payeeName, t.category, t.notes))
+    .sort((a, b) => String(b.date).localeCompare(a.date));
+  $("#cBody").innerHTML = rows.length ? rows.map(t => `
+    <tr>
+      <td>${fmtDate(t.date)}</td><td>${badge(t.direction)}</td><td>${esc(t.category || "—")}</td>
+      <td><div class="strong">${esc(t.payeeName || "—")}</div><div class="muted small">${esc(t.payeeType || "")}</div></td>
+      <td class="num strong ${t.direction === "in" ? "pos" : ""}">${t.direction === "out" ? "−" : "+"}${peso(t.amount)}</td>
+      <td>${badge(t.status)}</td><td class="wrap muted">${esc(t.notes || "")}</td>
+      <td><div class="actions">
+        ${t.rewardId ? `<a class="btn btn-outline btn-sm" href="#rewards" title="Manage this from Rewards">Reward</a>` : `
+          ${t.status === "pending" ? `<button class="btn btn-gold btn-sm" data-act="complete" data-id="${t.id}">Complete</button>` : ""}
+          <button class="btn btn-outline btn-sm" data-act="edit" data-id="${t.id}">Edit</button>`}</div></td>
+    </tr>`).join("") : emptyRow(8, `No money in or out recorded for ${monthLabel(S.month)}.`);
+}
+function txModal(t = null, preset = {}) {
+  const v = t || { direction: "out", date: S.month === currentMonth() ? today() : `${S.month}-01`, status: "completed", amount: "", ...preset };
+  if (!v.payeeType) v.payeeType = v.direction === "in" ? "agency" : "other";
+  const m = openModal({
+    title: t ? "Edit entry" : v.direction === "in" ? "Record money in" : "Record money out",
+    body: `
+      <div class="form-grid">
+        ${field("Type", `<select name="direction"><option value="in" ${v.direction === "in" ? "selected" : ""}>Money in</option><option value="out" ${v.direction === "out" ? "selected" : ""}>Money out</option></select>`)}
+        ${field("Date", `<input name="date" type="date" value="${esc(v.date)}" required>`)}
+        ${field("Category", `<input name="category" list="catList" value="${esc(v.category || "")}" placeholder="Choose or type"><datalist id="catList"></datalist>`)}
+        ${field("Amount (₱)", `<input name="amount" type="number" min="0" step="0.01" value="${esc(v.amount)}" required>`)}
+        ${field("Payee / source type", `<select name="payeeType">${[["host", "Host"], ["recruiter", "Recruiter"], ["agency", "Agency / platform"], ["other", "Other"]].map(([k, l]) => `<option value="${k}" ${v.payeeType === k ? "selected" : ""}>${l}</option>`).join("")}</select>`)}
+        <div id="payeeSlot"></div>
+        ${field("Status", `<select name="status"><option value="completed" ${v.status === "completed" ? "selected" : ""}>Completed</option><option value="pending" ${v.status === "pending" ? "selected" : ""}>Pending</option></select>`)}
+        <div class="full">${field("Notes", `<textarea name="notes">${esc(v.notes || "")}</textarea>`)}</div>
+      </div>`,
+    footer: `${t ? `<button class="btn btn-ghost left" id="delBtn" style="color:var(--bad)">Delete</button>` : ""}
+      <button class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-gold" id="saveBtn">Save</button>`,
+  });
+  const cats = () => { $("#catList", m).innerHTML = ($("[name=direction]", m).value === "in" ? IN_CATEGORIES : OUT_CATEGORIES).map(c => `<option value="${c}">`).join(""); };
+  const payee = () => {
+    const type = $("[name=payeeType]", m).value;
+    const list = type === "host" ? hostsSorted().map(b => [b.id, `${b.name} · ${b.userId}`])
+      : type === "recruiter" ? [...S.recruiters].sort((a, b) => a.name.localeCompare(b.name)).map(r => [r.id, r.name]) : null;
+    $("#payeeSlot", m).innerHTML = list
+      ? field(type === "host" ? "Host" : "Recruiter", `<select name="payeeId"><option value="">Select…</option>${list.map(([id, l]) => `<option value="${id}" ${v.payeeId === id ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>`)
+      : field("Name", `<input name="payeeName" value="${esc(v.payeeName || "")}" placeholder="e.g. StarMaker, Office rent">`);
+  };
+  cats(); payee();
+  $("[name=direction]", m).onchange = cats;
+  $("[name=payeeType]", m).onchange = payee;
+  $("#saveBtn", m).onclick = e => busy(e.target, async () => {
+    const d = formValues($(".modal-body", m));
+    if (!(d.amount > 0)) return toast("Enter an amount greater than 0.", "error");
+    if (!d.date) return toast("Pick a date.", "error");
+    if (d.payeeType === "host" || d.payeeType === "recruiter") {
+      const rec = find(d.payeeType === "host" ? "broadcasters" : "recruiters", d.payeeId);
+      if (!rec) return toast(`Select a ${d.payeeType}.`, "error");
+      d.payeeName = rec.name;
+    } else d.payeeId = null;
+    d.month = d.date.slice(0, 7);
+    if (t) await updateDoc(doc(db, "transactions", t.id), d);
+    else await addDoc(collection(db, "transactions"), { ...d, createdAt: serverTimestamp() });
+    toast(d.month === S.month ? "Saved" : `Saved under ${monthLabel(d.month)}`);
+    closeModal();
+  });
+  $("#delBtn", m)?.addEventListener("click", async () => {
+    if (!(await confirmDialog("Delete this entry?", { okText: "Delete", danger: true }))) return;
+    run(() => deleteDoc(doc(db, "transactions", t.id)), "Entry deleted");
+  });
+}
