@@ -1,17 +1,10 @@
-// 1. Firebase console → Project settings → Your apps → Web app → copy the config here.
-// (These keys are safe to commit — access is protected by firestore.rules.)
 export const firebaseConfig = {
-  apiKey: "PASTE_API_KEY",
-  authDomain: "PASTE_PROJECT_ID.firebaseapp.com",
-  projectId: "PASTE_PROJECT_ID",
-  storageBucket: "PASTE_PROJECT_ID.appspot.com",
-  messagingSenderId: "PASTE_SENDER_ID",
-  appId: "PASTE_APP_ID",
+  apiKey: "AIzaSyA2QnF6VWM83Jrfs-OmYzw9EW2oML0iQOo",
+  authDomain: "agency-portal-d9113.firebaseapp.com",
+  projectId: "agency-portal-d9113",
+  storageBucket: "agency-portal-d9113.firebasestorage.app",
+  messagingSenderId: "411944117164",
+  appId: "1:411944117164:web:83a003b57e45ee901b1009",
 };
-
-// 2. Name shown in the logo and page titles.
 export const AGENCY_NAME = "Agency Portal";
-
-// Hosts sign in with their SID #. Behind the scenes it becomes
-// <SID>@<this domain> in Firebase Authentication. You don't need to own this domain.
 export const HOST_EMAIL_DOMAIN = "hosts.agency-portal.app";
