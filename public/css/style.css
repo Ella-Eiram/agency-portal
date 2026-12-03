@@ -133,6 +133,12 @@ input[readonly] { background: var(--bg-2); color: var(--muted); }
 .topbar { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; margin-bottom: 22px; flex-wrap: wrap; }
 .topbar h1 { font-size: 26px; font-family: "Playfair Display", serif; }
 .topbar p { margin: 2px 0 0; color: var(--muted); }
+.top-controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.agency-select {
+  width: auto; min-width: 210px; height: 42px; border-radius: 12px; font-weight: 600; box-shadow: var(--shadow);
+  background: var(--black); color: var(--gold-2); border-color: var(--black); cursor: pointer;
+}
+.agency-select option { background: #fff; color: var(--ink); }
 .month-picker { display: flex; align-items: center; background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 4px; box-shadow: var(--shadow); }
 .month-picker input { border: 0; height: 32px; width: 160px; box-shadow: none; font-weight: 600; text-align: center; }
 .month-picker button { border: 0; background: transparent; width: 32px; height: 32px; border-radius: 8px; cursor: pointer; font-size: 18px; color: var(--ink); }
@@ -287,6 +293,7 @@ input[readonly] { background: var(--bg-2); color: var(--muted); }
   .stats, .stats.six { grid-template-columns: 1fr 1fr; gap: 10px; }
   .stat { padding: 14px; }
   .stat-value { font-size: 18px; }
+  .top-controls, .agency-select { width: 100%; }
   .month-picker { width: 100%; justify-content: space-between; }
   .host-top .brand-name { font-size: 16px; }
   .hero h2 { font-size: 24px; }

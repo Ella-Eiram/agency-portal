@@ -9,6 +9,23 @@ The design uses white, gold and black, and works on phones as well as computers.
 
 ---
 
+## Agencies
+
+The system manages three agencies, defined in `public/js/firebase-config.js` (`AGENCIES`):
+
+| ID | Name |
+|---|---|
+| `scq1` | SCQ Agency Branch 1 |
+| `scq2` | SCQ Agency Branch 2 |
+| `oxymoron` | Oxymoron Agency |
+
+- Every broadcaster belongs to one agency. Their reports and rewards are tagged with it automatically.
+- Every money in or money out entry is tagged with an agency.
+- The **agency switcher** at the top of the admin console (All agencies / one agency) filters every page, total and CSV export. With **All agencies**, the dashboard shows a side-by-side *By agency* table.
+- User IDs (S10001…) are numbered **per agency**, so each branch can keep its own numbering. A SID # can only be in one agency, because hosts log in with it.
+- Recruiters can belong to one agency or to **All agencies**.
+- Hosts see their agency's name in their portal.
+
 ## How it works
 
 | Who | What they do |
@@ -70,7 +87,7 @@ git push -u origin main
 
 ## Importing the roster from Google Sheets
 1. In the MASTER ROSTER sheet: **File → Download → Comma-separated values (.csv)**.
-2. Admin console → **Broadcasters → Import CSV**.
+2. Admin console → **Broadcasters → Import CSV**, choose which agency the sheet belongs to, then choose the file. Import each branch's sheet separately.
 
 The columns it uses are USER ID, SID #, BROADCASTER NAME, RECRUITER, AUDITION DATE, STATUS, CONTRACT DATE, ORIENTATION and NEW HOST LEVEL. Rows whose SID # already exists are skipped. Dates like `12/1/2025` and `12/01/2025` are both accepted.
 
@@ -96,11 +113,11 @@ Then click **Recruiters → Sync from roster** to create a record for every recr
 | Collection | What's inside |
 |---|---|
 | `admins/{uid}` | One document per admin (created manually in the console) |
-| `broadcasters` | userId, sid, name, recruiter, auditionDate, status, contractDate, orientation, hostLevel, uid (set when the host signs up) |
-| `reports/{broadcasterId}_{YYYY-MM}` | month, coins, days, hours, notes, status (`submitted` / `verified` / `returned`), adminNote |
-| `rewards` | broadcasterId, month, type (`monthly` / `event`), title, amount, status (`pending` / `released`), releasedAt |
-| `recruiters` | name, contact, commissionRate, notes |
-| `transactions` | direction (`in` / `out`), date, month, category, payeeType, payeeId, payeeName, amount, status, rewardId |
+| `broadcasters` | agency, userId, sid, name, recruiter, auditionDate, status, contractDate, orientation, hostLevel, uid (set when the host signs up) |
+| `reports/{broadcasterId}_{YYYY-MM}` | agency, month, coins, days, hours, notes, status (`submitted` / `verified` / `returned`), adminNote |
+| `rewards` | agency, broadcasterId, month, type (`monthly` / `event`), title, amount, status (`pending` / `released`), releasedAt |
+| `recruiters` | name, agency (blank = all), contact, commissionRate, notes |
+| `transactions` | agency, direction (`in` / `out`), date, month, category, payeeType, payeeId, payeeName, amount, status, rewardId |
 
 ## Security
 `firestore.rules` ensures that:

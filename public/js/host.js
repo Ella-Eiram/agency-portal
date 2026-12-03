@@ -2,7 +2,7 @@ import {
   auth, db, onAuthStateChanged, signOut, collection, doc, onSnapshot, query, where, setDoc, updateDoc,
   serverTimestamp, isAdmin, findMyBroadcaster, sidFromUser, EmailAuthProvider, reauthenticateWithCredential, updatePassword,
 } from "./firebase.js";
-import { AGENCY_NAME } from "./firebase-config.js";
+import { AGENCY_NAME, AGENCIES } from "./firebase-config.js";
 import { $, $$, esc, peso, num, toast, openModal, closeModal, busy, friendlyError, currentMonth, monthLabel, fmtDate, badge, formValues, field } from "./ui.js";
 
 $$("[data-agency]").forEach(e => (e.textContent = AGENCY_NAME));
@@ -51,6 +51,9 @@ function mount() {
 
 function renderProfile() {
   const b = S.me;
+  const ag = AGENCIES.find(a => a.id === b.agency);
+  $("#hAgency").textContent = ag ? ag.name : "Welcome back";
+  if (ag) { document.title = `My Portal · ${ag.name}`; $$("[data-agency]").forEach(e => (e.textContent = ag.name)); }
   $("#hName").textContent = b.name;
   $("#hUserId").textContent = b.userId || "—";
   $("#hSid").textContent = b.sid;
@@ -108,7 +111,7 @@ function submitReport(e) {
   busy($("#submitBtn"), async () => {
     const b = S.me;
     await setDoc(doc(db, "reports", `${b.id}_${d.month}`), {
-      broadcasterId: b.id, sid: b.sid, userId: b.userId, name: b.name, month: d.month,
+      broadcasterId: b.id, agency: b.agency || "", sid: b.sid, userId: b.userId, name: b.name, month: d.month,
       coins: d.coins, days: d.days, hours: d.hours, notes: d.notes,
       status: "submitted", updatedAt: serverTimestamp(),
     }, { merge: true });

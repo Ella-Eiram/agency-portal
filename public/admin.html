@@ -30,10 +30,13 @@
     <main class="main">
       <header class="topbar">
         <div><h1 id="viewTitle">Dashboard</h1><p id="viewSub"></p></div>
+        <div class="top-controls">
+        <select id="agencySelect" class="agency-select" aria-label="Agency"></select>
         <div class="month-picker" id="monthPicker" title="Month shown">
           <button id="prevMonth" aria-label="Previous month">‹</button>
           <input type="month" id="monthInput">
           <button id="nextMonth" aria-label="Next month">›</button>
+        </div>
         </div>
       </header>
       <section id="view"><p class="muted">Loading…</p></section>

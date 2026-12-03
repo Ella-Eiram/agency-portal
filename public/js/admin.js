@@ -2,7 +2,7 @@ import {
   auth, db, onAuthStateChanged, signOut, collection, doc, onSnapshot, addDoc, setDoc, updateDoc,
   deleteDoc, writeBatch, serverTimestamp, isAdmin, cleanSid,
 } from "./firebase.js";
-import { AGENCY_NAME } from "./firebase-config.js";
+import { AGENCY_NAME, AGENCIES } from "./firebase-config.js";
 import {
   $, $$, esc, peso, num, toast, openModal, closeModal, confirmDialog, formValues, busy, friendlyError,
   currentMonth, shiftMonth, monthLabel, today, fmtDate, normalizeDate, badge, parseCSV, downloadCSV, field,
@@ -12,16 +12,28 @@ import {
 const COLS = ["broadcasters", "recruiters", "reports", "rewards", "transactions"];
 const S = {
   broadcasters: [], recruiters: [], reports: [], rewards: [], transactions: [],
-  month: currentMonth(), view: null,
+  month: currentMonth(), view: null, agency: localStorage.getItem("agencyFilter") || "",
   f: { bSearch: "", bStatus: "", rSearch: "", rStatus: "", wSearch: "", wType: "", wStatus: "", cSearch: "", cDir: "", recSearch: "" },
 };
 
 const sum = (arr, f) => arr.reduce((t, x) => t + (Number(f(x)) || 0), 0);
 const norm = s => String(s || "").trim().toUpperCase();
 const find = (list, id) => S[list].find(x => x.id === id);
-const inMonth = list => S[list].filter(x => x.month === S.month);
+/* ---- Agencies ---- */
+const AG = Object.fromEntries(AGENCIES.map(a => [a.id, a]));
+const agencyName = id => AG[id]?.name || "Unassigned";
+const agencyShort = id => AG[id]?.short || "Unassigned";
+const agencyOf = x => x?.agency || find("broadcasters", x?.broadcasterId)?.agency || "";
+const agencyBadge = id => badge(agencyShort(id), id === "oxymoron" ? "dark" : id ? "gold" : "muted");
+const agencyOptions = (sel, { blank = "" } = {}) =>
+  (blank ? `<option value="">${esc(blank)}</option>` : "") +
+  AGENCIES.map(a => `<option value="${a.id}" ${sel === a.id ? "selected" : ""}>${esc(a.name)}</option>`).join("");
+/** Records visible under the agency switcher (recruiters with no agency show everywhere). */
+const A = list => !S.agency ? S[list] : S[list].filter(x => list === "recruiters" ? !x.agency || x.agency === S.agency : agencyOf(x) === S.agency);
+const inMonth = list => A(list).filter(x => x.month === S.month);
 const userNum = id => parseInt(String(id || "").replace(/\D/g, ""), 10) || 0;
-const hostsSorted = () => [...S.broadcasters].sort((a, b) => userNum(a.userId) - userNum(b.userId) || String(a.name).localeCompare(b.name));
+const agOrder = id => { const i = AGENCIES.findIndex(a => a.id === id); return i < 0 ? 99 : i; };
+const hostsSorted = () => [...A("broadcasters")].sort((a, b) => agOrder(a.agency) - agOrder(b.agency) || userNum(a.userId) - userNum(b.userId) || String(a.name).localeCompare(b.name));
 const matches = (q, ...vals) => !q || vals.some(v => String(v ?? "").toLowerCase().includes(q.toLowerCase()));
 const emptyRow = (cols, text) => `<tr class="empty"><td colspan="${cols}">${esc(text)}</td></tr>`;
 const HOST_LEVELS = ["S-LEVEL", "A-LEVEL", "B-LEVEL", "C-LEVEL", "D-LEVEL"];
@@ -53,6 +65,9 @@ function start() {
   COLS.forEach(c => onSnapshot(collection(db, c),
     snap => { S[c] = snap.docs.map(d => ({ id: d.id, ...d.data() })); refresh(); },
     err => toast(friendlyError(err), "error")));
+  $("#agencySelect").innerHTML = agencyOptions(S.agency, { blank: "All agencies" });
+  $("#agencySelect").value = AG[S.agency] ? S.agency : (S.agency = "");
+  $("#agencySelect").onchange = e => { S.agency = e.target.value; localStorage.setItem("agencyFilter", S.agency); header(); refresh(); };
   $("#monthInput").value = S.month;
   $("#monthInput").addEventListener("change", e => e.target.value && setMonth(e.target.value));
   $("#prevMonth").onclick = () => setMonth(shiftMonth(S.month, -1));
@@ -87,7 +102,7 @@ function route() {
 function header() {
   const v = VIEWS[S.view];
   $("#viewTitle").textContent = v.title;
-  $("#viewSub").textContent = v.month ? `${v.sub} · ${monthLabel(S.month)}` : v.sub;
+  $("#viewSub").textContent = [v.sub, S.agency ? agencyName(S.agency) : "All agencies", v.month ? monthLabel(S.month) : ""].filter(Boolean).join(" · ");
   $("#monthPicker").hidden = !v.month;
 }
 function refresh() { if (S.view) VIEWS[S.view].update(); }
@@ -120,6 +135,10 @@ function mountDashboard(el) {
         <div id="dTop"></div>
       </div>
     </div>
+    <div class="card" id="dAgencyCard">
+      <div class="card-head"><h3>By agency</h3><span class="muted small">Pick an agency at the top to see only its numbers</span></div>
+      <div class="table-wrap" id="dAgency"></div>
+    </div>
     <div class="card">
       <div class="card-head"><h3>Pending rewards to release</h3><a href="#rewards" class="link">Manage rewards →</a></div>
       <div class="table-wrap" id="dPending"></div>
@@ -131,10 +150,11 @@ function updateDashboard() {
   const moneyIn = sum(tx.filter(t => t.direction === "in"), t => t.amount);
   const moneyOut = sum(tx.filter(t => t.direction === "out"), t => t.amount);
   const net = moneyIn - moneyOut;
-  const allPending = S.rewards.filter(r => r.status === "pending");
+  const allPending = A("rewards").filter(r => r.status === "pending");
   const reps = inMonth("reports");
-  const active = S.broadcasters.filter(b => b.status === "PASSED");
-  const registered = S.broadcasters.filter(b => b.uid).length;
+  const hostsAll = A("broadcasters");
+  const active = hostsAll.filter(b => b.status === "PASSED");
+  const registered = hostsAll.filter(b => b.uid).length;
 
   $("#dStats").innerHTML = `
     <div class="stat feature"><div class="stat-label">Net this month</div><div class="stat-value">${peso(net)}</div><div class="stat-foot">${peso(moneyIn)} in · ${peso(moneyOut)} out</div></div>
@@ -142,11 +162,11 @@ function updateDashboard() {
     <div class="stat"><div class="stat-label">Money out</div><div class="stat-value">${peso(moneyOut)}</div><div class="stat-foot">Hosts, recruiters &amp; expenses</div></div>
     <div class="stat goldish"><div class="stat-label">Pending rewards</div><div class="stat-value">${peso(sum(allPending, r => r.amount))}</div><div class="stat-foot">${allPending.length} waiting for release</div></div>
     <div class="stat"><div class="stat-label">Reports in</div><div class="stat-value">${reps.length} / ${active.length}</div><div class="stat-foot">${num(sum(reps, r => r.coins))} coins · ${num(sum(reps, r => r.hours))} hrs</div></div>
-    <div class="stat"><div class="stat-label">Hosts</div><div class="stat-value">${S.broadcasters.length}</div><div class="stat-foot">${registered} registered · ${active.length} passed</div></div>`;
+    <div class="stat"><div class="stat-label">Hosts</div><div class="stat-value">${hostsAll.length}</div><div class="stat-foot">${registered} registered · ${active.length} passed</div></div>`;
 
   const months = [-5, -4, -3, -2, -1, 0].map(d => shiftMonth(S.month, d));
   const data = months.map(m => {
-    const t = S.transactions.filter(x => x.month === m && x.status !== "pending");
+    const t = A("transactions").filter(x => x.month === m && x.status !== "pending");
     return { m, i: sum(t.filter(x => x.direction === "in"), x => x.amount), o: sum(t.filter(x => x.direction === "out"), x => x.amount) };
   });
   const max = Math.max(1, ...data.flatMap(d => [d.i, d.o]));
@@ -164,9 +184,24 @@ function updateDashboard() {
       <td class="num strong">${num(r.coins)}</td><td class="num">${num(r.hours)}</td><td class="num">${num(r.days)}</td></tr>`).join("")}</tbody></table>`
     : `<div class="empty-state">No reports submitted for ${monthLabel(S.month)} yet.</div>`;
 
+  $("#dAgencyCard").hidden = !!S.agency;
+  if (!S.agency) {
+    const ids = [...AGENCIES.map(a => a.id), ...(S.broadcasters.some(b => !AG[b.agency]) ? [""] : [])];
+    $("#dAgency").innerHTML = `<table class="table table-plain"><thead><tr><th>Agency</th><th class="num">Hosts</th><th class="num">Reports</th><th class="num">Coins</th><th class="num">Live hours</th><th class="num">Money in</th><th class="num">Money out</th><th class="num">Pending rewards</th></tr></thead><tbody>
+      ${ids.map(id => {
+        const own = x => (agencyOf(x) || "") === id;
+        const t = tx.filter(own), rp = reps.filter(own);
+        return `<tr><td class="strong">${esc(agencyName(id))}</td>
+          <td class="num">${S.broadcasters.filter(own).length}</td><td class="num">${rp.length}</td>
+          <td class="num">${num(sum(rp, r => r.coins))}</td><td class="num">${num(sum(rp, r => r.hours))}</td>
+          <td class="num pos">${peso(sum(t.filter(x => x.direction === "in"), x => x.amount))}</td>
+          <td class="num">${peso(sum(t.filter(x => x.direction === "out"), x => x.amount))}</td>
+          <td class="num">${peso(sum(allPending.filter(own), r => r.amount))}</td></tr>`;
+      }).join("")}</tbody></table>`;
+  }
   const pend = [...allPending].sort((a, b) => String(a.month).localeCompare(b.month)).slice(0, 8);
   $("#dPending").innerHTML = `<table class="table table-plain"><thead><tr><th>Host</th><th>Reward</th><th>Month</th><th class="num">Amount</th><th></th></tr></thead><tbody>
-    ${pend.length ? pend.map(r => `<tr><td class="strong">${esc(r.name)}</td><td>${badge(r.type)} ${r.title && !["Monthly reward", "Event award"].includes(r.title) ? `<span class="muted">${esc(r.title)}</span>` : ""}</td>
+    ${pend.length ? pend.map(r => `<tr><td><div class="strong">${esc(r.name)}</div>${S.agency ? "" : `<div class="muted small">${esc(agencyShort(agencyOf(r)))}</div>`}</td><td>${badge(r.type)} ${r.title && !["Monthly reward", "Event award"].includes(r.title) ? `<span class="muted">${esc(r.title)}</span>` : ""}</td>
       <td>${monthLabel(r.month)}</td><td class="num strong">${peso(r.amount)}</td>
       <td class="actions"><button class="btn btn-gold btn-sm" data-act="release" data-id="${r.id}">Release</button></td></tr>`).join("")
       : emptyRow(5, "Nothing pending — all rewards are released.")}</tbody></table>`;
@@ -184,7 +219,7 @@ function mountBroadcasters(el) {
       <button class="btn btn-gold" data-act="add">+ Add Broadcaster</button>
     </div>
     <div class="card p0"><div class="table-wrap"><table class="table">
-      <thead><tr><th>User ID</th><th>SID #</th><th>Broadcaster Name</th><th>Recruiter</th><th>Audition Date</th><th>Status</th><th>Contract Date</th><th>Orientation</th><th>Host Level</th><th>Account</th><th></th></tr></thead>
+      <thead><tr><th>Agency</th><th>User ID</th><th>SID #</th><th>Broadcaster Name</th><th>Recruiter</th><th>Audition Date</th><th>Status</th><th>Contract Date</th><th>Orientation</th><th>Host Level</th><th>Account</th><th></th></tr></thead>
       <tbody id="bBody"></tbody></table></div></div>
     <p class="muted small" id="bCount"></p>`;
   bindFilter("bSearch", "bSearch", updateBroadcasters);
@@ -193,9 +228,9 @@ function mountBroadcasters(el) {
     add: () => broadcasterModal(),
     edit: id => broadcasterModal(find("broadcasters", id)),
     import: () => importModal(),
-    export: () => downloadCSV(`roster-${today()}.csv`, [
-      ["USER ID", "SID #", "BROADCASTER NAME", "RECRUITER", "AUDITION DATE", "STATUS", "CONTRACT DATE", "ORIENTATION", "HOST LEVEL", "REGISTERED"],
-      ...hostsSorted().map(b => [b.userId, b.sid, b.name, b.recruiter, fmtDate(b.auditionDate), b.status, fmtDate(b.contractDate), b.orientation, b.hostLevel, b.uid ? "YES" : "NO"]),
+    export: () => downloadCSV(`roster-${S.agency || "all"}-${today()}.csv`, [
+      ["AGENCY", "USER ID", "SID #", "BROADCASTER NAME", "RECRUITER", "AUDITION DATE", "STATUS", "CONTRACT DATE", "ORIENTATION", "HOST LEVEL", "REGISTERED"],
+      ...hostsSorted().map(b => [agencyName(b.agency), b.userId, b.sid, b.name, b.recruiter, fmtDate(b.auditionDate), b.status, fmtDate(b.contractDate), b.orientation, b.hostLevel, b.uid ? "YES" : "NO"]),
     ]),
   });
 }
@@ -204,6 +239,7 @@ function updateBroadcasters() {
   const rows = hostsSorted().filter(b => (!st || b.status === st) && matches(q, b.name, b.userId, b.sid, b.recruiter));
   $("#bBody").innerHTML = rows.length ? rows.map(b => `
     <tr>
+      <td>${agencyBadge(b.agency)}</td>
       <td class="strong">${esc(b.userId)}</td>
       <td class="mono">${esc(b.sid)}</td>
       <td class="strong">${esc(b.name)}</td>
@@ -215,12 +251,12 @@ function updateBroadcasters() {
       <td>${b.hostLevel ? badge(b.hostLevel, "dark") : '<span class="muted">—</span>'}</td>
       <td>${b.uid ? badge("Registered", "ok") : badge("Not yet", "muted")}</td>
       <td class="actions"><button class="btn btn-outline btn-sm" data-act="edit" data-id="${b.id}">Edit</button></td>
-    </tr>`).join("") : emptyRow(11, S.broadcasters.length ? "No broadcasters match your search." : "No broadcasters yet. Add one or import your roster CSV.");
-  $("#bCount").textContent = `Showing ${rows.length} of ${S.broadcasters.length} broadcasters`;
+    </tr>`).join("") : emptyRow(12, A("broadcasters").length ? "No broadcasters match your search." : "No broadcasters yet. Add one or import your roster CSV.");
+  $("#bCount").textContent = `Showing ${rows.length} of ${A("broadcasters").length} broadcasters${S.agency ? " in " + agencyName(S.agency) : ""}`;
 }
 
-function nextUserId() {
-  const max = Math.max(10000, ...S.broadcasters.map(b => userNum(b.userId)));
+function nextUserId(agency) {
+  const max = Math.max(10000, ...S.broadcasters.filter(b => b.agency === agency).map(b => userNum(b.userId)));
   return "S" + (max + 1);
 }
 function recruiterOptions() {
@@ -229,7 +265,8 @@ function recruiterOptions() {
 }
 
 function broadcasterModal(b = null) {
-  const v = b || { userId: nextUserId(), status: "PASSED", orientation: "YES", auditionDate: today() };
+  const startAg = S.agency || AGENCIES[0].id;
+  const v = b || { agency: startAg, userId: nextUserId(startAg), status: "PASSED", orientation: "YES", auditionDate: today() };
   const locked = !!b?.uid;
   const sel = (name, opts) => `<select name="${name}">${opts.map(o => `<option ${v[name] === o ? "selected" : ""}>${o}</option>`).join("")}</select>`;
   const m = openModal({
@@ -237,6 +274,7 @@ function broadcasterModal(b = null) {
     size: "lg",
     body: `
       <div class="form-grid">
+        <div class="full">${field("Agency", `<select name="agency" required>${agencyOptions(v.agency, { blank: AG[v.agency] ? "" : "Select agency…" })}</select>`)}</div>
         ${field("User ID", `<input name="userId" value="${esc(v.userId)}" required>`)}
         ${field("SID # (StarMaker ID)", `<input name="sid" value="${esc(v.sid || "")}" inputmode="numeric" ${locked ? "readonly" : ""} required>`,
           locked ? "Locked — this host already registered with this SID #." : "The host uses this to sign up and sign in.")}
@@ -253,22 +291,24 @@ function broadcasterModal(b = null) {
       <button class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-gold" id="saveBtn">${b ? "Save changes" : "Add broadcaster"}</button>`,
   });
 
+  if (!b) $("[name=agency]", m).onchange = e => { $("[name=userId]", m).value = nextUserId(e.target.value); };
   $("#saveBtn", m).onclick = e => busy(e.target, async () => {
     const d = formValues($(".modal-body", m));
     d.sid = cleanSid(d.sid);
+    if (!AG[d.agency]) return toast("Please choose the agency.", "error");
     d.name = d.name.toUpperCase();
     d.recruiter = d.recruiter.toUpperCase();
     d.hostLevel = d.hostLevel.toUpperCase();
     if (!d.userId || !d.sid || !d.name) return toast("User ID, SID # and name are required.", "error");
     if (S.broadcasters.some(x => x.id !== b?.id && x.sid === d.sid)) return toast("Another broadcaster already uses this SID #.", "error");
-    if (S.broadcasters.some(x => x.id !== b?.id && norm(x.userId) === norm(d.userId))) return toast("Another broadcaster already uses this User ID.", "error");
+    if (S.broadcasters.some(x => x.id !== b?.id && x.agency === d.agency && norm(x.userId) === norm(d.userId))) return toast(`Another broadcaster in ${agencyName(d.agency)} already uses this User ID.`, "error");
     if (b) {
       const batch = writeBatch(db);
       batch.update(doc(db, "broadcasters", b.id), { ...d, updatedAt: serverTimestamp() });
       // keep the copies on reports/rewards in sync
-      const changed = ["sid", "name", "userId"].filter(k => d[k] !== b[k]);
+      const changed = ["sid", "name", "userId", "agency"].filter(k => d[k] !== b[k]);
       if (changed.length) {
-        const patch = { sid: d.sid, name: d.name, userId: d.userId };
+        const patch = { sid: d.sid, name: d.name, userId: d.userId, agency: d.agency };
         S.reports.filter(r => r.broadcasterId === b.id).forEach(r => batch.update(doc(db, "reports", r.id), patch));
         S.rewards.filter(r => r.broadcasterId === b.id).forEach(r => batch.update(doc(db, "rewards", r.id), patch));
       }
@@ -276,7 +316,7 @@ function broadcasterModal(b = null) {
       toast("Broadcaster updated");
     } else {
       await addDoc(collection(db, "broadcasters"), { ...d, uid: null, createdAt: serverTimestamp() });
-      toast(`${d.name} added — they can now sign up with SID # ${d.sid}`);
+      toast(`${d.name} added to ${agencyShort(d.agency)} — they can now sign up with SID # ${d.sid}`);
     }
     closeModal();
   });
@@ -298,13 +338,16 @@ function importModal() {
       <p class="muted">In Google Sheets: <b>File → Download → Comma-separated values (.csv)</b>, then choose the file here.
       Columns used: USER ID, SID #, BROADCASTER NAME, RECRUITER, AUDITION DATE, STATUS, CONTRACT DATE, ORIENTATION, NEW HOST LEVEL.
       Rows whose SID # is already in the roster are skipped.</p>
+      ${field("Import into agency", `<select id="csvAgency">${agencyOptions(S.agency, { blank: S.agency ? "" : "Select agency…" })}</select>`, "Import one branch's sheet at a time.")}
       ${field("CSV file", `<input type="file" id="csvFile" accept=".csv,text/csv">`)}
       <div id="csvPreview"></div>`,
     footer: `<button class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-gold" id="impBtn" disabled>Import</button>`,
   });
   let rows = [];
+  $("#csvAgency", m).onchange = () => $("#csvFile", m).dispatchEvent(new Event("change"));
   $("#csvFile", m).onchange = async e => {
-    const file = e.target.files[0];
+    const file = $("#csvFile", m).files[0];
+    const agency = $("#csvAgency", m).value;
     if (!file) return;
     const data = parseCSV(await file.text());
     const head = (data.shift() || []).map(h => h.toUpperCase().replace(/[^A-Z]/g, ""));
@@ -316,7 +359,8 @@ function importModal() {
     };
     if (ix.sid < 0 || ix.name < 0) { $("#csvPreview", m).innerHTML = `<div class="alert alert-bad">Couldn't find the "SID #" and "BROADCASTER NAME" columns.</div>`; return; }
     const have = new Set(S.broadcasters.map(b => b.sid));
-    let next = userNum(nextUserId());
+    if (!AG[agency]) { $("#csvPreview", m).innerHTML = `<div class="alert alert-warn">Choose which agency this sheet belongs to.</div>`; $("#impBtn", m).disabled = true; return; }
+    let next = userNum(nextUserId(agency));
     let skipped = 0;
     rows = [];
     for (const r of data) {
@@ -325,6 +369,7 @@ function importModal() {
       if (!sid || !get("name") || have.has(sid)) { skipped++; continue; }
       have.add(sid);
       rows.push({
+        agency,
         userId: get("userId") || "S" + next++, sid, name: get("name").toUpperCase(), recruiter: get("recruiter").toUpperCase(),
         auditionDate: normalizeDate(get("auditionDate")), status: (get("status") || "PASSED").toUpperCase(),
         contractDate: normalizeDate(get("contractDate")), orientation: (get("orientation") || "").toUpperCase(),
@@ -340,7 +385,7 @@ function importModal() {
       rows.slice(i, i + 450).forEach(r => batch.set(doc(collection(db, "broadcasters")), { ...r, createdAt: serverTimestamp() }));
       await batch.commit();
     }
-    toast(`Imported ${rows.length} broadcasters`);
+    toast(`Imported ${rows.length} broadcasters into ${agencyName($("#csvAgency", m).value)}`);
     closeModal();
   }, "Importing…");
 }
@@ -366,9 +411,9 @@ function mountReports(el) {
     unverify: id => run(() => updateDoc(doc(db, "reports", id), { status: "submitted" }), "Report re-opened"),
     return: id => returnModal(find("reports", id)),
     reward: id => rewardModal(null, { broadcasterId: id, type: "monthly", title: "Monthly reward" }),
-    export: () => downloadCSV(`reports-${S.month}.csv`, [
-      ["MONTH", "USER ID", "SID #", "HOST", "COINS", "LIVE DAYS", "LIVE HOURS", "STATUS", "HOST NOTE", "ADMIN NOTE"],
-      ...reportRows().filter(x => x.r).map(({ b, r }) => [S.month, b.userId, b.sid, b.name, r.coins, r.days, r.hours, r.status, r.notes, r.adminNote]),
+    export: () => downloadCSV(`reports-${S.agency || "all"}-${S.month}.csv`, [
+      ["AGENCY", "MONTH", "USER ID", "SID #", "HOST", "COINS", "LIVE DAYS", "LIVE HOURS", "STATUS", "HOST NOTE", "ADMIN NOTE"],
+      ...reportRows().filter(x => x.r).map(({ b, r }) => [agencyName(b.agency), S.month, b.userId, b.sid, b.name, r.coins, r.days, r.hours, r.status, r.notes, r.adminNote]),
     ]),
   });
 }
@@ -401,7 +446,7 @@ function updateReports() {
     }
     return `<tr>
       <td class="strong">${esc(b.userId)}</td>
-      <td><div class="strong">${esc(b.name)}</div>${r?.notes ? `<div class="muted small" title="${esc(r.notes)}">“${esc(r.notes.slice(0, 40))}${r.notes.length > 40 ? "…" : ""}”</div>` : ""}</td>
+      <td><div class="strong">${esc(b.name)}</div>${S.agency ? "" : `<div class="muted small">${esc(agencyShort(b.agency))}</div>`}${r?.notes ? `<div class="muted small" title="${esc(r.notes)}">“${esc(r.notes.slice(0, 40))}${r.notes.length > 40 ? "…" : ""}”</div>` : ""}</td>
       <td class="num strong">${r ? num(r.coins) : "—"}</td><td class="num">${r ? num(r.days) : "—"}</td><td class="num">${r ? num(r.hours) : "—"}</td>
       <td class="muted">${upd}</td><td>${badge(r ? r.status : "missing")}</td>
       <td><div class="actions">${acts}</div></td></tr>`;
@@ -426,7 +471,7 @@ function reportModal(b) {
   $("#saveBtn", m).onclick = e => busy(e.target, async () => {
     const d = formValues($(".modal-body", m));
     await setDoc(doc(db, "reports", id), {
-      ...d, broadcasterId: b.id, sid: b.sid, userId: b.userId, name: b.name, month: S.month,
+      ...d, broadcasterId: b.id, agency: b.agency || "", sid: b.sid, userId: b.userId, name: b.name, month: S.month,
       updatedAt: serverTimestamp(), ...(find("reports", id) ? {} : { createdAt: serverTimestamp(), enteredBy: "admin" }),
     }, { merge: true });
     toast("Report saved");
@@ -470,9 +515,9 @@ function mountRewards(el) {
     edit: id => rewardModal(find("rewards", id)),
     release: id => releaseReward(find("rewards", id)),
     undo: id => undoRelease(find("rewards", id)),
-    export: () => downloadCSV(`rewards-${S.month}.csv`, [
-      ["MONTH", "USER ID", "SID #", "HOST", "TYPE", "TITLE", "AMOUNT", "STATUS", "RELEASED", "NOTES"],
-      ...inMonth("rewards").map(r => [r.month, r.userId, r.sid, r.name, r.type, r.title, r.amount, r.status, r.releasedAt || "", r.notes || ""]),
+    export: () => downloadCSV(`rewards-${S.agency || "all"}-${S.month}.csv`, [
+      ["AGENCY", "MONTH", "USER ID", "SID #", "HOST", "TYPE", "TITLE", "AMOUNT", "STATUS", "RELEASED", "NOTES"],
+      ...inMonth("rewards").map(r => [agencyName(agencyOf(r)), r.month, r.userId, r.sid, r.name, r.type, r.title, r.amount, r.status, r.releasedAt || "", r.notes || ""]),
     ]),
   });
 }
@@ -489,7 +534,7 @@ function updateRewards() {
     .sort((a, b) => (a.status === b.status ? String(a.name).localeCompare(b.name) : a.status === "pending" ? -1 : 1));
   $("#wBody").innerHTML = rows.length ? rows.map(r => `
     <tr>
-      <td><div class="strong">${esc(r.name)}</div><div class="muted small">${esc(r.userId)}</div></td>
+      <td><div class="strong">${esc(r.name)}</div><div class="muted small">${esc(r.userId)}${S.agency ? "" : ` · ${esc(agencyShort(agencyOf(r)))}`}</div></td>
       <td>${badge(r.type)}</td><td class="wrap">${esc(r.title || "—")}</td>
       <td class="num strong">${peso(r.amount)}</td><td>${badge(r.status)}</td>
       <td>${fmtDate(r.releasedAt)}</td><td class="wrap muted">${esc(r.notes || "")}</td>
@@ -505,7 +550,7 @@ function rewardModal(r = null, preset = {}) {
     body: `
       <div class="form-grid">
         <div class="full">${field("Host", `<select name="broadcasterId" required ${r ? "disabled" : ""}><option value="">Select host…</option>
-          ${hostsSorted().map(b => `<option value="${b.id}" ${v.broadcasterId === b.id ? "selected" : ""}>${esc(b.name)} · ${esc(b.userId)}</option>`).join("")}</select>`)}</div>
+          ${hostsSorted().map(b => `<option value="${b.id}" ${v.broadcasterId === b.id ? "selected" : ""}>${esc(b.name)} · ${esc(b.userId)}${S.agency ? "" : ` · ${esc(agencyShort(b.agency))}`}</option>`).join("")}</select>`)}</div>
         ${field("Type", `<select name="type"><option value="monthly" ${v.type === "monthly" ? "selected" : ""}>Monthly reward</option><option value="event" ${v.type === "event" ? "selected" : ""}>Event award</option></select>`)}
         ${field("Month", `<input name="month" type="month" value="${esc(v.month)}" required>`)}
         ${field("Title", `<input name="title" value="${esc(v.title || "")}" placeholder="e.g. Christmas PK Event – 1st place">`)}
@@ -534,7 +579,7 @@ function rewardModal(r = null, preset = {}) {
       toast("Reward updated");
     } else {
       await addDoc(collection(db, "rewards"), {
-        ...d, broadcasterId: b.id, sid: b.sid, userId: b.userId, name: b.name,
+        ...d, broadcasterId: b.id, agency: b.agency || "", sid: b.sid, userId: b.userId, name: b.name,
         status: "pending", createdAt: serverTimestamp(),
       });
       toast("Reward added as pending");
@@ -558,7 +603,7 @@ async function releaseReward(r) {
     const batch = writeBatch(db);
     batch.update(doc(db, "rewards", r.id), { status: "released", releasedAt: today() });
     batch.set(doc(collection(db, "transactions")), {
-      direction: "out", category: r.type === "event" ? "Event award" : "Monthly reward",
+      direction: "out", agency: agencyOf(r), category: r.type === "event" ? "Event award" : "Monthly reward",
       payeeType: "host", payeeId: r.broadcasterId, payeeName: r.name,
       amount: Number(r.amount) || 0, date: today(), month: today().slice(0, 7),
       status: "completed", rewardId: r.id, notes: r.title || "", createdAt: serverTimestamp(),
@@ -586,21 +631,24 @@ function mountRecruiters(el) {
       <button class="btn btn-gold" data-act="add">+ Add Recruiter</button>
     </div>
     <div class="card p0"><div class="table-wrap"><table class="table">
-      <thead><tr><th>Recruiter</th><th>Contact</th><th class="num">Commission</th><th class="num">Hosts</th><th class="num">Hosts' coins</th><th class="num">Paid this month</th><th class="num">Pending</th><th class="num">Paid all-time</th><th></th></tr></thead>
+      <thead><tr><th>Recruiter</th><th>Agency</th><th>Contact</th><th class="num">Commission</th><th class="num">Hosts</th><th class="num">Hosts' coins</th><th class="num">Paid this month</th><th class="num">Pending</th><th class="num">Paid all-time</th><th></th></tr></thead>
       <tbody id="recBody"></tbody></table></div></div>`;
   bindFilter("recSearch", "recSearch", updateRecruiters);
   onAct(el, {
     add: () => recruiterModal(),
     edit: id => recruiterModal(find("recruiters", id)),
     hosts: id => hostsOfModal(find("recruiters", id)),
-    pay: id => { const r = find("recruiters", id); txModal(null, { direction: "out", category: "Recruiter commission", payeeType: "recruiter", payeeId: r.id }); },
+    pay: id => { const r = find("recruiters", id); txModal(null, { direction: "out", category: "Recruiter commission", payeeType: "recruiter", payeeId: r.id, agency: S.agency || r.agency || "" }); },
     sync: async () => {
       const have = new Set(S.recruiters.map(r => norm(r.name)));
-      const missing = [...new Set(S.broadcasters.map(b => norm(b.recruiter)).filter(n => n && !have.has(n)))];
+      const missing = [...new Set(A("broadcasters").map(b => norm(b.recruiter)).filter(n => n && !have.has(n)))];
       if (!missing.length) return toast("All roster recruiters are already listed.");
       run(async () => {
         const batch = writeBatch(db);
-        missing.forEach(name => batch.set(doc(collection(db, "recruiters")), { name, contact: "", commissionRate: 0, notes: "", createdAt: serverTimestamp() }));
+        missing.forEach(name => {
+          const ags = [...new Set(S.broadcasters.filter(b => norm(b.recruiter) === name).map(b => b.agency))];
+          batch.set(doc(collection(db, "recruiters")), { name, agency: ags.length === 1 ? ags[0] || "" : "", contact: "", commissionRate: 0, notes: "", createdAt: serverTimestamp() });
+        });
         await batch.commit();
       }, `Added ${missing.length} recruiters from the roster`);
     },
@@ -609,14 +657,14 @@ function mountRecruiters(el) {
 function updateRecruiters() {
   const q = S.f.recSearch;
   const reps = inMonth("reports");
-  const rows = [...S.recruiters].sort((a, b) => String(a.name).localeCompare(b.name)).filter(r => matches(q, r.name, r.contact));
+  const rows = [...A("recruiters")].sort((a, b) => String(a.name).localeCompare(b.name)).filter(r => matches(q, r.name, r.contact));
   $("#recBody").innerHTML = rows.length ? rows.map(r => {
-    const hosts = S.broadcasters.filter(b => norm(b.recruiter) === norm(r.name));
+    const hosts = A("broadcasters").filter(b => norm(b.recruiter) === norm(r.name));
     const ids = new Set(hosts.map(h => h.id));
-    const tx = S.transactions.filter(t => t.payeeType === "recruiter" && t.payeeId === r.id);
+    const tx = A("transactions").filter(t => t.payeeType === "recruiter" && t.payeeId === r.id);
     const done = tx.filter(t => t.status !== "pending");
     return `<tr>
-      <td class="strong">${esc(r.name)}</td><td>${esc(r.contact || "—")}</td>
+      <td class="strong">${esc(r.name)}</td><td>${r.agency ? agencyBadge(r.agency) : '<span class="muted">All</span>'}</td><td>${esc(r.contact || "—")}</td>
       <td class="num">${r.commissionRate ? num(r.commissionRate) + "%" : "—"}</td>
       <td class="num"><button class="linkish" data-act="hosts" data-id="${r.id}">${hosts.length}</button></td>
       <td class="num">${num(sum(reps.filter(x => ids.has(x.broadcasterId)), x => x.coins))}</td>
@@ -625,14 +673,15 @@ function updateRecruiters() {
       <td class="num">${peso(sum(done, t => t.amount))}</td>
       <td><div class="actions"><button class="btn btn-dark btn-sm" data-act="pay" data-id="${r.id}">Record payout</button><button class="btn btn-outline btn-sm" data-act="edit" data-id="${r.id}">Edit</button></div></td>
     </tr>`;
-  }).join("") : emptyRow(9, S.recruiters.length ? "No recruiters match." : "No recruiters yet. Click “Sync from roster” to add everyone from the broadcaster list.");
+  }).join("") : emptyRow(10, A("recruiters").length ? "No recruiters match." : "No recruiters yet. Click “Sync from roster” to add everyone from the broadcaster list.");
 }
 function recruiterModal(r = null) {
-  const v = r || { name: "", contact: "", commissionRate: 0, notes: "" };
+  const v = r || { name: "", agency: S.agency, contact: "", commissionRate: 0, notes: "" };
   const m = openModal({
     title: r ? `Edit ${r.name}` : "Add recruiter",
     body: `<div class="form-grid">
       ${field("Name", `<input name="name" value="${esc(v.name)}" required>`, "Must match the RECRUITER name used in the roster.")}
+      ${field("Agency", `<select name="agency">${agencyOptions(v.agency || "", { blank: "All agencies" })}</select>`)}
       ${field("Contact", `<input name="contact" value="${esc(v.contact || "")}" placeholder="Phone / GCash / FB">`)}
       ${field("Commission rate (%)", `<input name="commissionRate" type="number" min="0" max="100" step="0.1" value="${esc(v.commissionRate || 0)}">`, "For your reference when recording payouts.")}
       <div class="full">${field("Notes", `<textarea name="notes">${esc(v.notes || "")}</textarea>`)}</div></div>`,
@@ -687,9 +736,9 @@ function mountCashflow(el) {
     addOut: () => txModal(null, { direction: "out" }),
     edit: id => txModal(find("transactions", id)),
     complete: id => run(() => updateDoc(doc(db, "transactions", id), { status: "completed" }), "Marked as completed"),
-    export: () => downloadCSV(`cashflow-${S.month}.csv`, [
-      ["DATE", "TYPE", "CATEGORY", "PAYEE", "AMOUNT", "STATUS", "NOTES"],
-      ...inMonth("transactions").map(t => [t.date, t.direction, t.category, t.payeeName, (t.direction === "out" ? -1 : 1) * t.amount, t.status, t.notes || ""]),
+    export: () => downloadCSV(`cashflow-${S.agency || "all"}-${S.month}.csv`, [
+      ["AGENCY", "DATE", "TYPE", "CATEGORY", "PAYEE", "AMOUNT", "STATUS", "NOTES"],
+      ...inMonth("transactions").map(t => [agencyName(agencyOf(t)), t.date, t.direction, t.category, t.payeeName, (t.direction === "out" ? -1 : 1) * t.amount, t.status, t.notes || ""]),
     ]),
   });
 }
@@ -709,7 +758,7 @@ function updateCashflow() {
   $("#cBody").innerHTML = rows.length ? rows.map(t => `
     <tr>
       <td>${fmtDate(t.date)}</td><td>${badge(t.direction)}</td><td>${esc(t.category || "—")}</td>
-      <td><div class="strong">${esc(t.payeeName || "—")}</div><div class="muted small">${esc(t.payeeType || "")}</div></td>
+      <td><div class="strong">${esc(t.payeeName || "—")}</div><div class="muted small">${esc(t.payeeType || "")}${S.agency ? "" : ` · ${esc(agencyShort(agencyOf(t)))}`}</div></td>
       <td class="num strong ${t.direction === "in" ? "pos" : ""}">${t.direction === "out" ? "−" : "+"}${peso(t.amount)}</td>
       <td>${badge(t.status)}</td><td class="wrap muted">${esc(t.notes || "")}</td>
       <td><div class="actions">
@@ -719,12 +768,13 @@ function updateCashflow() {
     </tr>`).join("") : emptyRow(8, `No money in or out recorded for ${monthLabel(S.month)}.`);
 }
 function txModal(t = null, preset = {}) {
-  const v = t || { direction: "out", date: S.month === currentMonth() ? today() : `${S.month}-01`, status: "completed", amount: "", ...preset };
+  const v = t || { agency: S.agency, direction: "out", date: S.month === currentMonth() ? today() : `${S.month}-01`, status: "completed", amount: "", ...preset };
   if (!v.payeeType) v.payeeType = v.direction === "in" ? "agency" : "other";
   const m = openModal({
     title: t ? "Edit entry" : v.direction === "in" ? "Record money in" : "Record money out",
     body: `
       <div class="form-grid">
+        <div class="full">${field("Agency", `<select name="agency" required>${agencyOptions(v.agency, { blank: AG[v.agency] ? "" : "Select agency…" })}</select>`)}</div>
         ${field("Type", `<select name="direction"><option value="in" ${v.direction === "in" ? "selected" : ""}>Money in</option><option value="out" ${v.direction === "out" ? "selected" : ""}>Money out</option></select>`)}
         ${field("Date", `<input name="date" type="date" value="${esc(v.date)}" required>`)}
         ${field("Category", `<input name="category" list="catList" value="${esc(v.category || "")}" placeholder="Choose or type"><datalist id="catList"></datalist>`)}
@@ -741,7 +791,7 @@ function txModal(t = null, preset = {}) {
   const payee = () => {
     const type = $("[name=payeeType]", m).value;
     const list = type === "host" ? hostsSorted().map(b => [b.id, `${b.name} · ${b.userId}`])
-      : type === "recruiter" ? [...S.recruiters].sort((a, b) => a.name.localeCompare(b.name)).map(r => [r.id, r.name]) : null;
+      : type === "recruiter" ? [...A("recruiters")].sort((a, b) => a.name.localeCompare(b.name)).map(r => [r.id, r.name]) : null;
     $("#payeeSlot", m).innerHTML = list
       ? field(type === "host" ? "Host" : "Recruiter", `<select name="payeeId"><option value="">Select…</option>${list.map(([id, l]) => `<option value="${id}" ${v.payeeId === id ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>`)
       : field("Name", `<input name="payeeName" value="${esc(v.payeeName || "")}" placeholder="e.g. StarMaker, Office rent">`);
@@ -753,6 +803,7 @@ function txModal(t = null, preset = {}) {
     const d = formValues($(".modal-body", m));
     if (!(d.amount > 0)) return toast("Enter an amount greater than 0.", "error");
     if (!d.date) return toast("Pick a date.", "error");
+    if (!AG[d.agency]) return toast("Choose which agency this belongs to.", "error");
     if (d.payeeType === "host" || d.payeeType === "recruiter") {
       const rec = find(d.payeeType === "host" ? "broadcasters" : "recruiters", d.payeeId);
       if (!rec) return toast(`Select a ${d.payeeType}.`, "error");
