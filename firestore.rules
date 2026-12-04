@@ -41,6 +41,8 @@ service cloud.firestore {
         return isHost()
           && d.sid == mySid() && b.sid == mySid() && b.uid == request.auth.uid
           && id == d.broadcasterId + '_' + d.month
+          && d.get('agency', '') == b.get('agency', '')
+          && d.get('referralOverride', null) == (resource == null ? null : resource.data.get('referralOverride', null))
           && d.status == 'submitted'
           && d.coins is number && d.coins >= 0
           && d.days is number && d.days >= 0 && d.days <= 31
@@ -60,5 +62,8 @@ service cloud.firestore {
 
     match /recruiters/{id} { allow read, write: if isAdmin(); }
     match /transactions/{id} { allow read, write: if isAdmin(); }
+    match /referralPayouts/{id} { allow read, write: if isAdmin(); }
+    match /settings/{id} { allow read, write: if isAdmin(); }
+    match /events/{id} { allow read, write: if isAdmin(); }
   }
 }

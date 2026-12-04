@@ -9,9 +9,9 @@ import {
 } from "./ui.js";
 
 /* ============================== State ============================== */
-const COLS = ["broadcasters", "recruiters", "reports", "rewards", "transactions"];
+const COLS = ["broadcasters", "recruiters", "reports", "rewards", "transactions", "referralPayouts", "settings", "events"];
 const S = {
-  broadcasters: [], recruiters: [], reports: [], rewards: [], transactions: [],
+  broadcasters: [], recruiters: [], reports: [], rewards: [], transactions: [], referralPayouts: [], settings: [], events: [],
   month: currentMonth(), view: null, agency: localStorage.getItem("agencyFilter") || "",
   f: { bSearch: "", bStatus: "", rSearch: "", rStatus: "", wSearch: "", wType: "", wStatus: "", cSearch: "", cDir: "", recSearch: "" },
 };
@@ -29,7 +29,7 @@ const agencyOptions = (sel, { blank = "" } = {}) =>
   (blank ? `<option value="">${esc(blank)}</option>` : "") +
   AGENCIES.map(a => `<option value="${a.id}" ${sel === a.id ? "selected" : ""}>${esc(a.name)}</option>`).join("");
 /** Records visible under the agency switcher (recruiters with no agency show everywhere). */
-const A = list => !S.agency ? S[list] : S[list].filter(x => list === "recruiters" ? !x.agency || x.agency === S.agency : agencyOf(x) === S.agency);
+const A = list => !S.agency ? S[list] : S[list].filter(x => (list === "recruiters" || list === "events") ? !x.agency || x.agency === S.agency : agencyOf(x) === S.agency);
 const inMonth = list => A(list).filter(x => x.month === S.month);
 const userNum = id => parseInt(String(id || "").replace(/\D/g, ""), 10) || 0;
 const agOrder = id => { const i = AGENCIES.findIndex(a => a.id === id); return i < 0 ? 99 : i; };
@@ -38,7 +38,7 @@ const matches = (q, ...vals) => !q || vals.some(v => String(v ?? "").toLowerCase
 const emptyRow = (cols, text) => `<tr class="empty"><td colspan="${cols}">${esc(text)}</td></tr>`;
 const HOST_LEVELS = ["S-LEVEL", "A-LEVEL", "B-LEVEL", "C-LEVEL", "D-LEVEL"];
 const IN_CATEGORIES = ["Agency earnings", "Platform payout", "Event prize", "Other income"];
-const OUT_CATEGORIES = ["Monthly reward", "Event award", "Host salary", "Recruiter commission", "Operating expense", "Other expense"];
+const OUT_CATEGORIES = ["Monthly reward", "Event award", "Host salary", "Referral bonus", "Recruiter commission", "Operating expense", "Other expense"];
 
 async function run(fn, okMsg) {
   try { await fn(); if (okMsg) toast(okMsg); }
@@ -81,10 +81,12 @@ function setMonth(m) { S.month = m; $("#monthInput").value = m; header(); refres
 /* ============================== Router ============================== */
 const VIEWS = {
   dashboard:    { title: "Dashboard",    sub: "Agency overview",                       month: true,  mount: mountDashboard,    update: updateDashboard },
+  calendar:     { title: "Calendar",     sub: "Events and activities each month",      month: true,  mount: mountCalendar,     update: updateCalendar },
   broadcasters: { title: "Broadcasters", sub: "Master roster of all hosts",            month: false, mount: mountBroadcasters, update: updateBroadcasters },
   reports:      { title: "Host Reports", sub: "Coins, live days and live hours",       month: true,  mount: mountReports,      update: updateReports },
   rewards:      { title: "Rewards",      sub: "Monthly rewards and event awards",      month: true,  mount: mountRewards,      update: updateRewards },
   recruiters:   { title: "Recruiters",   sub: "Recruiters, their hosts and commissions", month: true, mount: mountRecruiters,  update: updateRecruiters },
+  referrals:    { title: "Referral Bonus", sub: "Recruiters' monthly referral bonuses", month: true, mount: mountReferrals, update: updateReferrals },
   cashflow:     { title: "Cash Flow",    sub: "Money in and money out",                month: true,  mount: mountCashflow,     update: updateCashflow },
 };
 function route() {
@@ -135,6 +137,10 @@ function mountDashboard(el) {
         <div id="dTop"></div>
       </div>
     </div>
+    <div class="card">
+      <div class="card-head"><h3>Upcoming events</h3><a href="#calendar" class="link">Open calendar →</a></div>
+      <div id="dEvents"></div>
+    </div>
     <div class="card" id="dAgencyCard">
       <div class="card-head"><h3>By agency</h3><span class="muted small">Pick an agency at the top to see only its numbers</span></div>
       <div class="table-wrap" id="dAgency"></div>
@@ -184,6 +190,9 @@ function updateDashboard() {
       <td class="num strong">${num(r.coins)}</td><td class="num">${num(r.hours)}</td><td class="num">${num(r.days)}</td></tr>`).join("")}</tbody></table>`
     : `<div class="empty-state">No reports submitted for ${monthLabel(S.month)} yet.</div>`;
 
+  const up = A("events").filter(e => (e.endDate || e.date) >= today()).sort((a, b) => a.date.localeCompare(b.date)).slice(0, 5);
+  $("#dEvents").innerHTML = up.length ? `<div class="agenda">${up.map(agendaItem).join("")}</div>`
+    : `<div class="empty-state">No upcoming events. <a href="#calendar" class="link">Add one in the Calendar</a>.</div>`;
   $("#dAgencyCard").hidden = !!S.agency;
   if (!S.agency) {
     const ids = [...AGENCIES.map(a => a.id), ...(S.broadcasters.some(b => !AG[b.agency]) ? [""] : [])];
@@ -661,7 +670,7 @@ function updateRecruiters() {
   $("#recBody").innerHTML = rows.length ? rows.map(r => {
     const hosts = A("broadcasters").filter(b => norm(b.recruiter) === norm(r.name));
     const ids = new Set(hosts.map(h => h.id));
-    const tx = A("transactions").filter(t => t.payeeType === "recruiter" && t.payeeId === r.id);
+    const tx = A("transactions").filter(t => t.payeeType === "recruiter" && (t.payeeId === r.id || (!t.payeeId && norm(t.payeeName) === norm(r.name))));
     const done = tx.filter(t => t.status !== "pending");
     return `<tr>
       <td class="strong">${esc(r.name)}</td><td>${r.agency ? agencyBadge(r.agency) : '<span class="muted">All</span>'}</td><td>${esc(r.contact || "—")}</td>
@@ -762,7 +771,7 @@ function updateCashflow() {
       <td class="num strong ${t.direction === "in" ? "pos" : ""}">${t.direction === "out" ? "−" : "+"}${peso(t.amount)}</td>
       <td>${badge(t.status)}</td><td class="wrap muted">${esc(t.notes || "")}</td>
       <td><div class="actions">
-        ${t.rewardId ? `<a class="btn btn-outline btn-sm" href="#rewards" title="Manage this from Rewards">Reward</a>` : `
+        ${t.rewardId ? `<a class="btn btn-outline btn-sm" href="#rewards" title="Manage this from Rewards">Reward</a>` : t.referralPayoutId ? `<a class="btn btn-outline btn-sm" href="#referrals" title="Manage this from Referral Bonus">Referral</a>` : `
           ${t.status === "pending" ? `<button class="btn btn-gold btn-sm" data-act="complete" data-id="${t.id}">Complete</button>` : ""}
           <button class="btn btn-outline btn-sm" data-act="edit" data-id="${t.id}">Edit</button>`}</div></td>
     </tr>`).join("") : emptyRow(8, `No money in or out recorded for ${monthLabel(S.month)}.`);
@@ -818,5 +827,363 @@ function txModal(t = null, preset = {}) {
   $("#delBtn", m)?.addEventListener("click", async () => {
     if (!(await confirmDialog("Delete this entry?", { okText: "Delete", danger: true }))) return;
     run(() => deleteDoc(doc(db, "transactions", t.id)), "Entry deleted");
+  });
+}
+
+/* ============================== Referral bonus ============================== */
+// Default rules worked out from the OXREFERRAL BONUS sheet. Editable per agency in "Bonus rules".
+const DEFAULT_RULES = {
+  minDays: 20, minHours: 40,
+  individual: [{ min: 30000, bonus: 300 }, { min: 60000, bonus: 500 }, { min: 90000, bonus: 750 }, { min: 150000, bonus: 1000 }, { min: 200000, bonus: 1500 }],
+  overall: [{ min: 50000, bonus: 100 }, { min: 90000, bonus: 250 }, { min: 300000, bonus: 2000 }],
+};
+const rulesDoc = () => S.settings.find(x => x.id === "referralRules") || {};
+const rulesFor = agency => rulesDoc()[agency] || DEFAULT_RULES;
+const tier = (tiers, value) => [...(tiers || [])].sort((a, b) => a.min - b.min).reduce((t, x) => (Number(value) >= x.min ? x.bonus : t), 0);
+const slug = s => String(s || "").toUpperCase().replace(/[^A-Z0-9]+/g, "-").replace(/^-|-$/g, "") || "NONE";
+const NO_RECRUITER = "NO RECRUITER";
+
+function computeReferrals() {
+  const reps = inMonth("reports").filter(r => r.status !== "returned");
+  const hosts = reps.map(r => {
+    const b = find("broadcasters", r.broadcasterId) || {};
+    const agency = agencyOf(r);
+    const rules = rulesFor(agency);
+    const qualified = (Number(r.days) || 0) >= rules.minDays && (Number(r.hours) || 0) >= rules.minHours;
+    const auto = qualified ? tier(rules.individual, r.coins) : 0;
+    const overridden = typeof r.referralOverride === "number";
+    return { r, b, agency, recruiter: norm(b.recruiter) || NO_RECRUITER, qualified, auto, overridden, bonus: overridden ? r.referralOverride : auto };
+  });
+  const groups = new Map();
+  hosts.forEach(h => {
+    const key = `${h.agency}|${h.recruiter}`;
+    if (!groups.has(key)) groups.set(key, { agency: h.agency, recruiter: h.recruiter, hosts: [] });
+    groups.get(key).hosts.push(h);
+  });
+  const recruiters = [...groups.values()].map(g => {
+    const id = `${g.agency || "none"}_${S.month}_${slug(g.recruiter)}`;
+    const pay = find("referralPayouts", id);
+    const coins = sum(g.hosts, h => h.r.coins);
+    const individual = sum(g.hosts, h => h.bonus);
+    const autoOverall = tier(rulesFor(g.agency).overall, coins);
+    const overall = typeof pay?.overallOverride === "number" ? pay.overallOverride : autoOverall;
+    const released = pay?.status === "released";
+    const total = individual + overall;
+    return { ...g, id, pay, coins, individual, overall, autoOverall, total, released,
+      paid: released ? Number(pay.total) || 0 : 0, changed: released && Number(pay.total) !== total,
+      unverified: g.hosts.filter(h => h.r.status !== "verified").length };
+  }).sort((a, b) => agOrder(a.agency) - agOrder(b.agency) || b.total - a.total || a.recruiter.localeCompare(b.recruiter));
+  return { hosts, recruiters };
+}
+
+function mountReferrals(el) {
+  el.innerHTML = `
+    <div class="stats" id="fStats"></div>
+    <div class="card p0">
+      <div class="card-head" style="padding:18px 20px 0"><h3>Recruiter performance</h3>
+        <div style="display:flex;gap:8px"><button class="btn btn-outline btn-sm" data-act="rules">Bonus rules</button><button class="btn btn-outline btn-sm" data-act="export">Export CSV</button></div></div>
+      <p class="muted small" style="padding:0 20px" id="fRuleNote"></p>
+      <div class="table-wrap"><table class="table">
+        <thead><tr><th>Recruiter</th><th class="num">Hosts</th><th class="num">Total referred</th><th class="num">Individual bonuses</th><th class="num">Overall bonus</th><th class="num">Total recruiter bonus</th><th>Status</th><th></th></tr></thead>
+        <tbody id="fRec"></tbody></table></div>
+    </div>
+    <div class="toolbar">
+      <div class="search"><input id="fSearch" placeholder="Search host, User ID or recruiter"></div>
+      <select id="fOnly"><option value="">All hosts</option><option value="bonus">With bonus only</option></select>
+    </div>
+    <div class="card p0"><div class="table-wrap"><table class="table">
+      <thead><tr><th>User ID</th><th>SID #</th><th>Broadcaster</th><th>Referred by</th><th class="num">Days</th><th class="num">Hours</th><th class="num">Total coins</th><th>Report</th><th class="num">Individual referral bonus</th><th></th></tr></thead>
+      <tbody id="fHosts"></tbody></table></div></div>
+    <p class="muted small">Bonuses update automatically when hosts submit or update their coins, days and hours. Returned reports are not counted.</p>`;
+  S.f.fSearch ??= ""; S.f.fOnly ??= "";
+  bindFilter("fSearch", "fSearch", updateReferrals);
+  bindFilter("fOnly", "fOnly", updateReferrals);
+  onAct(el, {
+    rules: () => rulesModal(),
+    host: id => hostBonusModal(id),
+    adjust: id => overallModal(id),
+    release: id => releaseReferral(id),
+    undo: id => undoReferral(id),
+    export: () => {
+      const { hosts, recruiters } = computeReferrals();
+      downloadCSV(`referral-bonus-${S.agency || "all"}-${S.month}.csv`, [
+        ["AGENCY", "USER ID", "SID #", "BROADCASTER", "REFERRED BY", "DAYS", "HOURS", "TOTAL COINS", "INDIVIDUAL REFERRAL BONUS"],
+        ...hosts.map(h => [agencyName(h.agency), h.r.userId, h.r.sid, h.r.name, h.recruiter, h.r.days, h.r.hours, h.r.coins, h.bonus]),
+        [],
+        ["AGENCY", "RECRUITER", "HOSTS", "TOTAL REFERRED", "INDIVIDUAL BONUSES", "OVERALL BONUS", "TOTAL RECRUITER BONUS", "STATUS"],
+        ...recruiters.map(g => [agencyName(g.agency), g.recruiter, g.hosts.length, g.coins, g.individual, g.overall, g.total, g.released ? "released" : "pending"]),
+      ]);
+    },
+  });
+}
+
+function updateReferrals() {
+  const { hosts, recruiters } = computeReferrals();
+  const grand = sum(recruiters, g => g.total);
+  const paid = sum(recruiters, g => g.paid);
+  const pendingTotal = sum(recruiters.filter(g => !g.released), g => g.total);
+  $("#fStats").innerHTML = `
+    <div class="stat feature"><div class="stat-label">Total recruiter bonus</div><div class="stat-value">${peso(grand)}</div><div class="stat-foot">${recruiters.filter(g => g.total > 0).length} recruiters earning</div></div>
+    <div class="stat"><div class="stat-label">Individual bonuses</div><div class="stat-value">${peso(sum(recruiters, g => g.individual))}</div><div class="stat-foot">${hosts.filter(h => h.bonus > 0).length} of ${hosts.length} hosts qualified</div></div>
+    <div class="stat"><div class="stat-label">Overall bonuses</div><div class="stat-value">${peso(sum(recruiters, g => g.overall))}</div><div class="stat-foot">${num(sum(hosts, h => h.r.coins))} coins referred</div></div>
+    <div class="stat goldish"><div class="stat-label">Pending</div><div class="stat-value">${peso(pendingTotal)}</div><div class="stat-foot">${peso(paid)} released</div></div>`;
+
+  const ags = S.agency ? [S.agency] : [...new Set(recruiters.map(g => g.agency))];
+  $("#fRuleNote").innerHTML = ags.map(a => {
+    const r = rulesFor(a);
+    return `${S.agency ? "" : `<b>${esc(agencyShort(a))}:</b> `}Host qualifies with ${r.minDays}+ days and ${r.minHours}+ hours · Individual: ${r.individual.map(t => `${num(t.min)}→${peso(t.bonus).replace(".00", "")}`).join(", ")} · Overall: ${r.overall.map(t => `${num(t.min)}→${peso(t.bonus).replace(".00", "")}`).join(", ")}`;
+  }).join("<br>") || "";
+
+  $("#fRec").innerHTML = recruiters.length ? recruiters.map(g => `
+    <tr>
+      <td><div class="strong">${esc(g.recruiter)}</div>${S.agency ? "" : `<div class="muted small">${esc(agencyShort(g.agency))}</div>`}</td>
+      <td class="num">${g.hosts.length}${g.unverified ? ` <span class="muted small" title="Reports not yet verified">(${g.unverified} unverified)</span>` : ""}</td>
+      <td class="num">${num(g.coins)}</td>
+      <td class="num">${peso(g.individual)}</td>
+      <td class="num">${peso(g.overall)}${typeof g.pay?.overallOverride === "number" ? ' <span class="badge badge-muted" title="Set by admin">adj</span>' : ""}</td>
+      <td class="num strong">${peso(g.total)}${g.changed ? `<div class="small neg" title="Numbers changed after release">Released ${peso(g.pay.total)}</div>` : ""}</td>
+      <td>${badge(g.released ? "released" : "pending")}</td>
+      <td><div class="actions">
+        ${g.released ? `<button class="btn btn-outline btn-sm" data-act="undo" data-id="${g.id}">Undo</button>`
+          : `<button class="btn btn-gold btn-sm" data-act="release" data-id="${g.id}" ${g.total > 0 ? "" : "disabled"}>Release</button>`}
+        <button class="btn btn-outline btn-sm" data-act="adjust" data-id="${g.id}">Adjust</button></div></td>
+    </tr>`).join("") : emptyRow(8, `No host reports for ${monthLabel(S.month)} yet. They appear here as soon as hosts submit.`);
+
+  const { fSearch: q, fOnly: only } = S.f;
+  const rows = hosts.filter(h => matches(q, h.r.name, h.r.userId, h.r.sid, h.recruiter) && (!only || h.bonus > 0))
+    .sort((a, b) => agOrder(a.agency) - agOrder(b.agency) || userNum(a.r.userId) - userNum(b.r.userId));
+  $("#fHosts").innerHTML = rows.length ? rows.map(h => `
+    <tr>
+      <td class="strong">${esc(h.r.userId)}</td><td class="mono">${esc(h.r.sid)}</td>
+      <td><div class="strong">${esc(h.r.name)}</div>${S.agency ? "" : `<div class="muted small">${esc(agencyShort(h.agency))}</div>`}</td>
+      <td>${esc(h.recruiter)}</td>
+      <td class="num">${num(h.r.days)}</td><td class="num">${num(h.r.hours)}</td><td class="num strong">${num(h.r.coins)}</td>
+      <td>${badge(h.r.status)}</td>
+      <td class="num strong">${h.bonus ? peso(h.bonus) : '<span class="muted">0</span>'}${h.overridden ? ' <span class="badge badge-muted" title="Set by admin">adj</span>' : !h.qualified && h.r.coins ? '<div class="muted small">below days/hours</div>' : ""}</td>
+      <td class="actions"><button class="btn btn-outline btn-sm" data-act="host" data-id="${h.r.id}">Edit</button></td>
+    </tr>`).join("") : emptyRow(10, hosts.length ? "No hosts match." : "No reports yet for this month.");
+}
+
+function tierRows(name, tiers) {
+  return `<table class="table table-plain" data-tiers="${name}"><thead><tr><th>${name === "individual" ? "Host coins at least" : "Recruiter's total referred coins at least"}</th><th>Bonus (₱)</th><th></th></tr></thead><tbody>
+    ${tiers.map(t => tierRow(t)).join("")}</tbody></table>
+    <button type="button" class="linkish small" data-addtier="${name}">+ Add tier</button>`;
+}
+const tierRow = (t = { min: "", bonus: "" }) => `<tr><td><input type="number" min="0" class="t-min" value="${t.min}"></td><td><input type="number" min="0" class="t-bonus" value="${t.bonus}"></td><td><button type="button" class="icon-btn" data-deltier>×</button></td></tr>`;
+
+function rulesModal() {
+  let agency = S.agency || AGENCIES[0].id;
+  const m = openModal({
+    title: "Referral bonus rules", size: "lg",
+    body: `
+      ${field("Agency", `<select id="ruleAgency">${agencyOptions(agency)}</select>`)}
+      <div id="ruleBody"></div>
+      <label class="check"><input type="checkbox" id="ruleAll"> Use these rules for all agencies</label>`,
+    footer: `<button class="btn btn-ghost left" id="ruleReset">Reset to defaults</button><button class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-gold" id="ruleSave">Save rules</button>`,
+  });
+  const draw = r => {
+    $("#ruleBody", m).innerHTML = `
+      <div class="form-grid">
+        ${field("Host needs at least (live days)", `<input type="number" min="0" id="rDays" value="${r.minDays}">`)}
+        ${field("Host needs at least (live hours)", `<input type="number" min="0" step="0.1" id="rHours" value="${r.minHours}">`)}
+      </div>
+      <h4 style="margin:6px 0 4px">Individual referral bonus <span class="muted small">(per host)</span></h4>${tierRows("individual", r.individual)}
+      <h4 style="margin:18px 0 4px">Overall recruiter bonus <span class="muted small">(per recruiter, from all their hosts' coins)</span></h4>${tierRows("overall", r.overall)}
+      <p class="muted small" style="margin-top:12px">The highest tier reached is used. Hosts who don't meet the days/hours get no individual bonus, but their coins still count toward the recruiter's total.</p>`;
+  };
+  draw(rulesFor(agency));
+  $("#ruleAgency", m).onchange = e => { agency = e.target.value; draw(rulesFor(agency)); };
+  $("#ruleReset", m).onclick = () => draw(DEFAULT_RULES);
+  m.addEventListener("click", e => {
+    const add = e.target.closest("[data-addtier]");
+    if (add) $(`[data-tiers=${add.dataset.addtier}] tbody`, m).insertAdjacentHTML("beforeend", tierRow());
+    if (e.target.closest("[data-deltier]")) e.target.closest("tr").remove();
+  });
+  const read = name => $$(`[data-tiers=${name}] tbody tr`, m)
+    .filter(tr => $(".t-min", tr).value !== "" && $(".t-bonus", tr).value !== "")
+    .map(tr => ({ min: Number($(".t-min", tr).value), bonus: Number($(".t-bonus", tr).value) }))
+    .filter(t => t.min >= 0 && t.bonus >= 0)
+    .sort((a, b) => a.min - b.min);
+  $("#ruleSave", m).onclick = e => busy(e.target, async () => {
+    const rules = { minDays: Number($("#rDays", m).value) || 0, minHours: Number($("#rHours", m).value) || 0, individual: read("individual"), overall: read("overall") };
+    const targets = $("#ruleAll", m).checked ? AGENCIES.map(a => a.id) : [agency];
+    await setDoc(doc(db, "settings", "referralRules"), Object.fromEntries(targets.map(a => [a, rules])), { merge: true });
+    toast(targets.length > 1 ? "Rules saved for all agencies" : `Rules saved for ${agencyName(agency)}`);
+    closeModal();
+  });
+}
+
+function hostBonusModal(reportId) {
+  const h = computeReferrals().hosts.find(x => x.r.id === reportId);
+  if (!h) return;
+  const m = openModal({
+    title: `${h.r.name} · referral bonus`, size: "sm",
+    body: `<p class="muted">${num(h.r.coins)} coins · ${num(h.r.days)} days · ${num(h.r.hours)} hours · referred by <b>${esc(h.recruiter)}</b></p>
+      <p>Automatic bonus: <b>${peso(h.auto)}</b>${h.qualified ? "" : " (below the days/hours requirement)"}</p>
+      ${field("Bonus to use (₱)", `<input type="number" min="0" id="ovr" value="${h.overridden ? h.bonus : ""}" placeholder="Leave blank = automatic">`, "Leave blank to use the automatic amount.")}`,
+    footer: `<button class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-gold" id="ovrSave">Save</button>`,
+  });
+  $("#ovrSave", m).onclick = e => busy(e.target, async () => {
+    const v = $("#ovr", m).value.trim();
+    await updateDoc(doc(db, "reports", reportId), { referralOverride: v === "" ? null : Number(v) });
+    toast(v === "" ? "Using automatic bonus" : "Bonus adjusted");
+    closeModal();
+  });
+}
+
+function overallModal(id) {
+  const g = computeReferrals().recruiters.find(x => x.id === id);
+  if (!g) return;
+  const m = openModal({
+    title: `${g.recruiter} · overall bonus`, size: "sm",
+    body: `<p class="muted">${g.hosts.length} hosts · ${num(g.coins)} coins referred in ${monthLabel(S.month)}</p>
+      <p>Automatic overall bonus: <b>${peso(g.autoOverall)}</b></p>
+      ${field("Overall bonus to use (₱)", `<input type="number" min="0" id="ovr" value="${typeof g.pay?.overallOverride === "number" ? g.pay.overallOverride : ""}" placeholder="Leave blank = automatic">`)}
+      ${field("Note", `<input id="ovrNote" value="${esc(g.pay?.note || "")}">`)}`,
+    footer: `<button class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-gold" id="ovrSave">Save</button>`,
+  });
+  $("#ovrSave", m).onclick = e => busy(e.target, async () => {
+    const v = $("#ovr", m).value.trim();
+    await setDoc(doc(db, "referralPayouts", id), { agency: g.agency, month: S.month, recruiter: g.recruiter, overallOverride: v === "" ? null : Number(v), note: $("#ovrNote", m).value.trim() }, { merge: true });
+    toast("Saved");
+    closeModal();
+  });
+}
+
+async function releaseReferral(id) {
+  const g = computeReferrals().recruiters.find(x => x.id === id);
+  if (!g) return;
+  const warn = g.unverified ? ` ${g.unverified} of their hosts' reports aren't verified yet.` : "";
+  if (!(await confirmDialog(`Release ${peso(g.total)} referral bonus to ${g.recruiter} for ${monthLabel(S.month)}?${warn} It will be recorded as money out today.`, { okText: "Release" }))) return;
+  const rec = S.recruiters.find(r => norm(r.name) === g.recruiter && (!r.agency || r.agency === g.agency));
+  run(async () => {
+    const batch = writeBatch(db);
+    batch.set(doc(db, "referralPayouts", id), {
+      agency: g.agency, month: S.month, recruiter: g.recruiter, hostCount: g.hosts.length, coins: g.coins,
+      individual: g.individual, overall: g.overall, total: g.total, status: "released", releasedAt: today(),
+    }, { merge: true });
+    batch.set(doc(collection(db, "transactions")), {
+      direction: "out", agency: g.agency, category: "Referral bonus", payeeType: "recruiter",
+      payeeId: rec?.id || null, payeeName: g.recruiter, amount: g.total, date: today(), month: today().slice(0, 7),
+      status: "completed", referralPayoutId: id, notes: `Referral bonus · ${monthLabel(S.month)}`, createdAt: serverTimestamp(),
+    });
+    await batch.commit();
+  }, `Released ${peso(g.total)} to ${g.recruiter}`);
+}
+
+async function undoReferral(id) {
+  if (!(await confirmDialog("Set this referral bonus back to pending? Its money-out record will be removed.", { okText: "Mark pending" }))) return;
+  run(async () => {
+    const batch = writeBatch(db);
+    batch.update(doc(db, "referralPayouts", id), { status: "pending", releasedAt: null });
+    S.transactions.filter(t => t.referralPayoutId === id).forEach(t => batch.delete(doc(db, "transactions", t.id)));
+    await batch.commit();
+  }, "Set back to pending");
+}
+
+/* ============================== Calendar ============================== */
+const EVENT_TYPES = [
+  { id: "event", label: "Event / PK", tone: "gold" },
+  { id: "payout", label: "Payout / Deadline", tone: "ok" },
+  { id: "meeting", label: "Meeting / Orientation", tone: "dark" },
+  { id: "audition", label: "Audition", tone: "warn" },
+  { id: "other", label: "Other", tone: "muted" },
+];
+const ET = Object.fromEntries(EVENT_TYPES.map(t => [t.id, t]));
+const evTone = e => ET[e.type]?.tone || "muted";
+const fmtTime = t => {
+  if (!t) return "";
+  const [h, m] = t.split(":").map(Number);
+  return `${((h + 11) % 12) + 1}:${String(m).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`;
+};
+const dayLabel = d => new Date(d + "T00:00").toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
+function agendaItem(e) {
+  const range = e.endDate && e.endDate !== e.date ? `${dayLabel(e.date)} – ${dayLabel(e.endDate)}` : dayLabel(e.date);
+  return `<button class="agenda-item" data-act="editEvent" data-id="${e.id}">
+    <span class="ev-dot ev-${evTone(e)}"></span>
+    <span class="agenda-main"><span class="strong">${esc(e.title)}</span>
+      <span class="muted small">${range}${e.time ? " · " + fmtTime(e.time) : ""} · ${esc(ET[e.type]?.label || "Other")} · ${esc(e.agency ? agencyShort(e.agency) : "All agencies")}</span>
+      ${e.notes ? `<span class="muted small agenda-notes">${esc(e.notes)}</span>` : ""}</span></button>`;
+}
+const eventsOn = (list, d) => list.filter(e => e.date <= d && (e.endDate || e.date) >= d);
+
+function mountCalendar(el) {
+  el.innerHTML = `
+    <div class="toolbar">
+      <select id="evType"><option value="">All event types</option>${EVENT_TYPES.map(t => `<option value="${t.id}">${t.label}</option>`).join("")}</select>
+      <div class="legend">${EVENT_TYPES.map(t => `<span><i class="ev-${t.tone}"></i>${t.label}</span>`).join("")}</div>
+      <div class="spacer"></div>
+      <button class="btn btn-outline" data-act="today">Today</button>
+      <button class="btn btn-gold" data-act="addEvent">+ Add event</button>
+    </div>
+    <div class="grid-cal">
+      <div class="card p0"><div class="cal" id="cal"></div></div>
+      <div class="card"><div class="card-head"><h3 id="agendaTitle">This month</h3></div><div class="agenda" id="agenda"></div></div>
+    </div>`;
+  S.f.evType ??= "";
+  bindFilter("evType", "evType", updateCalendar);
+  onAct(el, {
+    addEvent: (_, b) => eventModal(null, b.dataset.date),
+    editEvent: id => eventModal(find("events", id)),
+    today: () => setMonth(currentMonth()),
+  });
+}
+function updateCalendar() {
+  const list = A("events").filter(e => !S.f.evType || e.type === S.f.evType);
+  const [y, mo] = S.month.split("-").map(Number);
+  const first = new Date(y, mo - 1, 1).getDay();
+  const days = new Date(y, mo, 0).getDate();
+  const t = today();
+  const cells = [];
+  ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].forEach(d => cells.push(`<div class="cal-head">${d}</div>`));
+  for (let i = 0; i < first; i++) cells.push(`<div class="cal-day out"></div>`);
+  for (let d = 1; d <= days; d++) {
+    const ds = `${S.month}-${String(d).padStart(2, "0")}`;
+    const evs = eventsOn(list, ds).sort((a, b) => (a.time || "").localeCompare(b.time || ""));
+    cells.push(`<div class="cal-day ${ds === t ? "today" : ""}">
+      <div class="cal-top"><span class="cal-num">${d}</span><button class="cal-add" data-act="addEvent" data-date="${ds}" title="Add event on ${dayLabel(ds)}">+</button></div>
+      ${evs.slice(0, 3).map(e => `<button class="ev-chip ev-${evTone(e)}" data-act="editEvent" data-id="${e.id}" title="${esc(e.title)}">${e.time ? `<b>${fmtTime(e.time).replace(":00", "")}</b> ` : ""}${esc(e.title)}</button>`).join("")}
+      ${evs.length > 3 ? `<div class="muted small">+${evs.length - 3} more</div>` : ""}
+    </div>`);
+  }
+  while (cells.length % 7) cells.push(`<div class="cal-day out"></div>`);
+  $("#cal").innerHTML = cells.join("");
+  const monthEnd = `${S.month}-${String(days).padStart(2, "0")}`;
+  const inThisMonth = list.filter(e => e.date <= monthEnd && (e.endDate || e.date) >= `${S.month}-01`).sort((a, b) => a.date.localeCompare(b.date) || (a.time || "").localeCompare(b.time || ""));
+  $("#agendaTitle").textContent = `${monthLabel(S.month)} · ${inThisMonth.length} event${inThisMonth.length === 1 ? "" : "s"}`;
+  $("#agenda").innerHTML = inThisMonth.length ? inThisMonth.map(agendaItem).join("")
+    : `<div class="empty-state">No events this month.<br>Click a day or “+ Add event”.</div>`;
+}
+function eventModal(e = null, date = null) {
+  const v = e || { title: "", type: "event", agency: S.agency, date: date || (S.month === currentMonth() ? today() : `${S.month}-01`), endDate: "", time: "", notes: "" };
+  const m = openModal({
+    title: e ? "Edit event" : "Add event",
+    body: `<div class="form-grid">
+      <div class="full">${field("Title", `<input name="title" value="${esc(v.title)}" placeholder="e.g. Christmas PK Battle" required>`)}</div>
+      ${field("Type", `<select name="type">${EVENT_TYPES.map(t => `<option value="${t.id}" ${v.type === t.id ? "selected" : ""}>${t.label}</option>`).join("")}</select>`)}
+      ${field("Agency", `<select name="agency">${agencyOptions(v.agency || "", { blank: "All agencies" })}</select>`)}
+      ${field("Date", `<input name="date" type="date" value="${esc(v.date)}" required>`)}
+      ${field("End date (optional)", `<input name="endDate" type="date" value="${esc(v.endDate || "")}">`, "For events that run several days.")}
+      ${field("Time (optional)", `<input name="time" type="time" value="${esc(v.time || "")}">`)}
+      <div class="full">${field("Details", `<textarea name="notes" placeholder="Mechanics, prizes, who's joining, links…">${esc(v.notes || "")}</textarea>`)}</div>
+    </div>`,
+    footer: `${e ? `<button class="btn btn-ghost left" id="delBtn" style="color:var(--bad)">Delete</button>` : ""}
+      <button class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-gold" id="saveBtn">${e ? "Save" : "Add event"}</button>`,
+  });
+  $("#saveBtn", m).onclick = ev => busy(ev.target, async () => {
+    const d = formValues($(".modal-body", m));
+    if (!d.title) return toast("Please enter a title.", "error");
+    if (!d.date) return toast("Please pick a date.", "error");
+    if (d.endDate && d.endDate < d.date) return toast("End date can't be before the start date.", "error");
+    if (d.endDate === d.date) d.endDate = "";
+    d.month = d.date.slice(0, 7);
+    if (e) await updateDoc(doc(db, "events", e.id), { ...d, updatedAt: serverTimestamp() });
+    else await addDoc(collection(db, "events"), { ...d, createdAt: serverTimestamp() });
+    toast(e ? "Event updated" : `Added “${d.title}” on ${dayLabel(d.date)}`);
+    closeModal();
+  });
+  $("#delBtn", m)?.addEventListener("click", async () => {
+    if (!(await confirmDialog(`Delete “${e.title}”?`, { okText: "Delete", danger: true }))) return;
+    run(() => deleteDoc(doc(db, "events", e.id)), "Event deleted");
   });
 }

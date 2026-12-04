@@ -26,6 +26,22 @@ The system manages three agencies, defined in `public/js/firebase-config.js` (`A
 - Recruiters can belong to one agency or to **All agencies**.
 - Hosts see their agency's name in their portal.
 
+## Calendar
+
+**Admin → Calendar** is a month view for tracking what's happening. Click a day (or **+ Add event**) to add an event with a title, type (Event / PK, Payout / Deadline, Meeting / Orientation, Audition, Other), agency (or all agencies), date, optional end date for events that run several days, optional time, and details. Click any event to edit or delete it. The calendar follows the agency switcher and month picker, and the Dashboard shows the next upcoming events.
+
+## Referral bonus (recruiters)
+
+**Admin → Referral Bonus** builds the monthly computation table, like the OXREFERRAL BONUS sheet, for whichever agency and month is selected:
+
+- **Host table:** User ID, SID #, broadcaster, referred by (the roster's RECRUITER), days, hours, total coins and **individual referral bonus**. It fills in automatically as hosts submit their coins, days and hours. Returned reports aren't counted.
+- **Recruiter performance:** each recruiter's hosts, total referred coins, individual bonuses, **overall bonus** and **total recruiter bonus**, with **Release** (records money out in Cash Flow) and **Undo**.
+- **Bonus rules** (editable per agency, or for all agencies at once). The defaults below were worked out from the August sheet:
+  - A host qualifies with **20+ live days and 40+ live hours**.
+  - Individual bonus by host coins: 30,000 → ₱300 · 60,000 → ₱500 · 90,000 → ₱750 · 150,000 → ₱1,000 · 200,000 → ₱1,500.
+  - Overall bonus by the recruiter's total referred coins: 50,000 → ₱100 · 90,000 → ₱250 · 300,000 → ₱2,000.
+- **Edit** (per host) or **Adjust** (per recruiter) overrides an amount by hand. Leave the field blank to go back to automatic.
+
 ## How it works
 
 | Who | What they do |
@@ -117,6 +133,9 @@ Then click **Recruiters → Sync from roster** to create a record for every recr
 | `reports/{broadcasterId}_{YYYY-MM}` | agency, month, coins, days, hours, notes, status (`submitted` / `verified` / `returned`), adminNote |
 | `rewards` | agency, broadcasterId, month, type (`monthly` / `event`), title, amount, status (`pending` / `released`), releasedAt |
 | `recruiters` | name, agency (blank = all), contact, commissionRate, notes |
+| `referralPayouts/{agency}_{YYYY-MM}_{RECRUITER}` | recruiter, individual, overall, total, status, overallOverride |
+| `events` | title, type, agency (blank = all), date, endDate, time, notes |
+| `settings/referralRules` | bonus rules per agency |
 | `transactions` | agency, direction (`in` / `out`), date, month, category, payeeType, payeeId, payeeName, amount, status, rewardId |
 
 ## Security
