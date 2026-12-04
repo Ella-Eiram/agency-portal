@@ -24,7 +24,7 @@ const AG = Object.fromEntries(AGENCIES.map(a => [a.id, a]));
 const agencyName = id => AG[id]?.name || "Unassigned";
 const agencyShort = id => AG[id]?.short || "Unassigned";
 const agencyOf = x => x?.agency || find("broadcasters", x?.broadcasterId)?.agency || "";
-const agencyBadge = id => badge(agencyShort(id), id === "oxymoron" ? "dark" : id ? "gold" : "muted");
+const agencyBadge = id => badge(agencyShort(id), String(id).startsWith("oxymoron") ? "dark" : id ? "gold" : "muted");
 const agencyOptions = (sel, { blank = "" } = {}) =>
   (blank ? `<option value="">${esc(blank)}</option>` : "") +
   AGENCIES.map(a => `<option value="${a.id}" ${sel === a.id ? "selected" : ""}>${esc(a.name)}</option>`).join("");
@@ -831,12 +831,13 @@ function txModal(t = null, preset = {}) {
 }
 
 /* ============================== Referral bonus ============================== */
-// Default rules worked out from the OXREFERRAL BONUS sheet. Editable per agency in "Bonus rules".
+// Lifetime Referral Bonus chart (Oxymoron poster). Editable per agency in "Bonus rules".
 const DEFAULT_RULES = {
-  minDays: 20, minHours: 40,
-  individual: [{ min: 30000, bonus: 300 }, { min: 60000, bonus: 500 }, { min: 90000, bonus: 750 }, { min: 150000, bonus: 1000 }, { min: 200000, bonus: 1500 }],
-  overall: [{ min: 50000, bonus: 100 }, { min: 90000, bonus: 250 }, { min: 300000, bonus: 2000 }],
+  minDays: 0, minHours: 0,
+  individual: [{ min: 31500, bonus: 300 }, { min: 60000, bonus: 500 }, { min: 90000, bonus: 750 }, { min: 120000, bonus: 1000 }, { min: 180000, bonus: 1500 }],
+  overall: [{ min: 45000, bonus: 100 }, { min: 90000, bonus: 250 }, { min: 300000, bonus: 2000 }, { min: 750000, bonus: 5500 }, { min: 1500000, bonus: 16000 }, { min: 3000000, bonus: 40000 }, { min: 6000000, bonus: 100000 }],
 };
+
 const rulesDoc = () => S.settings.find(x => x.id === "referralRules") || {};
 const rulesFor = agency => rulesDoc()[agency] || DEFAULT_RULES;
 const tier = (tiers, value) => [...(tiers || [])].sort((a, b) => a.min - b.min).reduce((t, x) => (Number(value) >= x.min ? x.bonus : t), 0);
