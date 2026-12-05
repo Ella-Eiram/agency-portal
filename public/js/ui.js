@@ -85,6 +85,40 @@ export function friendlyError(e) {
   return map[code] || e?.message || "Something went wrong.";
 }
 
+const EYE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+const EYE_OFF = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3l18 18"/><path d="M10.6 5.1A10.4 10.4 0 0 1 12 5c6.5 0 10 7 10 7a17.6 17.6 0 0 1-3.2 4.2M6.6 6.6C3.8 8.4 2 12 2 12s3.5 7 10 7c1.8 0 3.4-.5 4.8-1.3"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>';
+/** Adds a show/hide (eye) button to every password box inside root. */
+export function enhancePasswords(root = document) {
+  $$('input[type="password"]', root).forEach(input => {
+    if (input.closest(".pw-wrap")) return;
+    const wrap = document.createElement("span");
+    wrap.className = "pw-wrap";
+    input.parentNode.insertBefore(wrap, input);
+    wrap.appendChild(input);
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "pw-toggle";
+    btn.setAttribute("aria-label", "Show password");
+    btn.innerHTML = EYE;
+    btn.onclick = () => {
+      const show = input.type === "password";
+      input.type = show ? "text" : "password";
+      btn.innerHTML = show ? EYE_OFF : EYE;
+      btn.setAttribute("aria-label", show ? "Hide password" : "Show password");
+      input.focus();
+    };
+    wrap.appendChild(btn);
+  });
+  // hide passwords again when a form is submitted
+  $$("form", root).forEach(f => {
+    if (f.dataset.pwReset) return;
+    f.dataset.pwReset = "1";
+    f.addEventListener("submit", () => $$(".pw-wrap input", f).forEach(i => {
+      if (i.type === "text") { i.type = "password"; const b = i.nextElementSibling; b.innerHTML = EYE; b.setAttribute("aria-label", "Show password"); }
+    }));
+  });
+}
+
 export function closeModal() { $("#modal")?.remove(); }
 
 export function openModal({ title, body, footer = "", size = "" }) {
@@ -101,6 +135,7 @@ export function openModal({ title, body, footer = "", size = "" }) {
   wrap.addEventListener("mousedown", e => { if (e.target === wrap) closeModal(); });
   wrap.addEventListener("click", e => { if (e.target.closest("[data-close]")) closeModal(); });
   document.body.appendChild(wrap);
+  enhancePasswords(wrap);
   setTimeout(() => wrap.querySelector("input:not([readonly]),select,textarea")?.focus(), 30);
   return wrap;
 }

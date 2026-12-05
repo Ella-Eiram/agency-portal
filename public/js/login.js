@@ -1,6 +1,7 @@
 import { auth, signInWithEmailAndPassword, signOut, onAuthStateChanged, hostEmail, isAdmin, registerAccount, findMyBroadcaster, findMyRecruiter, cleanSid } from "./firebase.js";
 import { AGENCY_NAME } from "./firebase-config.js";
-import { $, $$, esc, busy, friendlyError } from "./ui.js";
+import { $, $$, esc, busy, friendlyError, enhancePasswords } from "./ui.js";
+enhancePasswords();
 
 $$("[data-agency]").forEach(e => (e.textContent = AGENCY_NAME));
 $("#yr").textContent = new Date().getFullYear();

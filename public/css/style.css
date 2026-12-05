@@ -71,6 +71,11 @@ input, select, textarea {
   transition: border-color .15s, box-shadow .15s;
 }
 input[type="checkbox"] { width: 18px; height: 18px; padding: 0; border-radius: 4px; flex: none; box-shadow: none; accent-color: var(--gold); cursor: pointer; }
+.pw-wrap { position: relative; display: block; }
+.pw-wrap input { padding-right: 46px; }
+.pw-toggle { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); width: 36px; height: 32px; border: 0; background: transparent; color: var(--muted); border-radius: 8px; cursor: pointer; display: grid; place-items: center; }
+.pw-toggle:hover { color: var(--gold-dark); background: var(--gold-soft); }
+.pw-toggle svg { width: 18px; height: 18px; }
 textarea { height: auto; min-height: 72px; resize: vertical; }
 input:focus, select:focus, textarea:focus { outline: none; border-color: var(--gold); box-shadow: 0 0 0 3px rgba(201,162,39,.18); }
 input[readonly] { background: var(--bg-2); color: var(--muted); }
@@ -98,10 +103,15 @@ input[readonly] { background: var(--bg-2); color: var(--muted); }
 .auth-main { display: flex; align-items: center; justify-content: center; padding: 40px 24px; background: #fff; }
 .auth-card { width: 100%; max-width: 380px; }
 .auth-card h2 { font-size: 26px; margin-bottom: 4px; }
-.tabs { display: grid; grid-template-columns: 1fr 1fr; background: var(--bg-2); border: 1px solid var(--line); border-radius: 12px; padding: 4px; margin: 24px 0; }
+.tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 24px 0; }
 .tabs.tabs-3 { grid-template-columns: 1fr 1fr 1fr; }
-.tabs button { border: 0; background: transparent; padding: 10px; border-radius: 9px; font: inherit; font-weight: 600; color: var(--muted); cursor: pointer; }
-.tabs button.active { background: var(--black); color: #fff; }
+.tabs button {
+  border: 1.5px solid #d9d3c2; background: #fff; padding: 12px 8px; border-radius: 12px;
+  font: inherit; font-weight: 600; color: var(--ink); cursor: pointer; box-shadow: var(--shadow);
+  transition: border-color .15s, background .15s, color .15s;
+}
+.tabs button:hover { border-color: var(--gold); color: var(--gold-dark); }
+.tabs button.active { background: var(--black); border-color: var(--black); color: var(--gold-2); box-shadow: 0 0 0 3px rgba(201,162,39,.25); }
 .alert { padding: 10px 12px; border-radius: 10px; font-size: 13px; margin-bottom: 14px; }
 .alert-bad { background: var(--bad-bg); color: var(--bad); }
 .alert-warn { background: var(--warn-bg); color: var(--warn); }
@@ -213,6 +223,16 @@ input[readonly] { background: var(--bg-2); color: var(--muted); }
 .badge-muted { background: #f1f1f1; color: #777; }
 .badge-gold { background: var(--gold-soft); color: var(--gold-dark); }
 .badge-dark { background: var(--black); color: var(--gold-2); }
+
+/* ---------- Table gridlines: easier to follow columns ---------- */
+.table th, .table td { border-right: 1px solid var(--line); }
+.table th { border-right-color: #2c2c2c; }
+.table th:last-child, .table td:last-child { border-right: 0; }
+.table tbody tr:nth-child(even) td { background: #fbfaf6; }
+.table tbody tr:hover td { background: #f8f1da; }
+.table tbody tr.selected td { background: var(--gold-soft); }
+.table .empty td { border-right: 0; background: #fff !important; }
+.table-plain th { border-right-color: var(--line); }
 
 /* ---------- Bars chart ---------- */
 .bars { display: grid; grid-template-columns: repeat(6, 1fr); gap: 12px; align-items: end; height: 220px; padding-top: 10px; }
