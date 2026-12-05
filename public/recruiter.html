@@ -43,13 +43,23 @@
       </div>
     </section>
 
+    <div class="toolbar" style="margin-bottom:16px">
+      <select id="agencyFilter" class="agency-select" aria-label="Agency" hidden></select>
+    </div>
     <div class="stats" id="rStats"></div>
+
+    <div class="card p0" id="agencyCard" hidden>
+      <div class="card-head" style="padding:18px 20px 0"><h3>By agency</h3><span class="muted small">Bonuses are worked out separately for each agency</span></div>
+      <div class="table-wrap" style="margin-top:12px"><table class="table">
+        <thead><tr><th>Agency</th><th class="num">Hosts</th><th class="num">Reports</th><th class="num">Coins</th><th class="num">Individual</th><th class="num">Overall</th><th class="num">Total bonus</th><th>Status</th></tr></thead>
+        <tbody id="agencyBody"></tbody></table></div>
+    </div>
 
     <div class="card p0">
       <div class="card-head" style="padding:18px 20px 0"><h3 id="hostsTitle">My hosts</h3>
         <select id="hostFilter" style="width:auto"><option value="">All my hosts</option><option value="reported">Reported this month</option><option value="bonus">Earning a bonus</option></select></div>
       <div class="table-wrap" style="margin-top:12px"><table class="table">
-        <thead><tr><th>User ID</th><th>Host</th><th class="num">Coins</th><th class="num">Live days</th><th class="num">Live hours</th><th>Report</th><th class="num">Your bonus</th></tr></thead>
+        <thead><tr><th id="agencyCol">Agency</th><th>User ID</th><th>Host</th><th class="num">Coins</th><th class="num">Live days</th><th class="num">Live hours</th><th>Report</th><th class="num">Your bonus</th></tr></thead>
         <tbody id="hostBody"></tbody></table></div>
     </div>
 

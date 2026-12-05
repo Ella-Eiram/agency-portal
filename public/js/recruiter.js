@@ -9,8 +9,13 @@ import { $, $$, esc, peso, num, toast, openModal, closeModal, busy, friendlyErro
 $$("[data-agency]").forEach(e => (e.textContent = AGENCY_NAME));
 document.title = `Recruiter Portal · ${AGENCY_NAME}`;
 
-const S = { me: null, month: currentMonth(), hosts: [], reports: [], payouts: [], rules: {} };
-const agencyName = id => AGENCIES.find(a => a.id === id)?.name || "";
+const S = { me: null, month: currentMonth(), agency: "", hosts: [], reports: [], payouts: [], rules: {} };
+const agencyName = id => AGENCIES.find(a => a.id === id)?.name || "Unassigned";
+const agencyShort = id => AGENCIES.find(a => a.id === id)?.short || "Unassigned";
+const agOrder = id => { const i = AGENCIES.findIndex(a => a.id === id); return i < 0 ? 99 : i; };
+const agencyBadge = id => badge(agencyShort(id), String(id).startsWith("oxymoron") ? "dark" : id ? "gold" : "muted");
+/** Agencies this recruiter has hosts (or reports) in. */
+const myAgencies = () => [...new Set([...S.hosts.map(h => h.agency || ""), ...S.reports.map(r => r.agency || "")])].sort((a, b) => agOrder(a) - agOrder(b));
 const userNum = id => parseInt(String(id || "").replace(/\D/g, ""), 10) || 0;
 const sum = (arr, f) => arr.reduce((t, x) => t + (Number(f(x)) || 0), 0);
 
@@ -32,10 +37,8 @@ onAuthStateChanged(auth, async user => {
     mount();
     findMyBroadcaster(user).then(b => { if (b) $("#roleBtn").hidden = false; }).catch(() => {});
 
-    // Only this recruiter's hosts (the security rules enforce the same filter).
-    const mine = col => r.agency
-      ? query(collection(db, col), where("recruiter", "==", r.name), where("agency", "==", r.agency))
-      : query(collection(db, col), where("recruiter", "==", r.name));
+    // Only this recruiter's hosts, in every agency (the security rules enforce the same filter).
+    const mine = col => query(collection(db, col), where("recruiter", "==", r.name));
     const fail = e => { console.error(e); toast(friendlyError(e), "error"); };
     onSnapshot(doc(db, "recruiters", r.id), s => { if (s.exists()) { S.me = { id: s.id, ...s.data() }; render(); } }, fail);
     onSnapshot(mine("broadcasters"), s => { S.hosts = s.docs.map(d => ({ id: d.id, ...d.data() })); render(); }, fail);
@@ -63,12 +66,13 @@ function mount() {
   $("#prevMonth").onclick = () => setMonth(shiftMonth(S.month, -1));
   $("#nextMonth").onclick = () => setMonth(shiftMonth(S.month, 1));
   $("#hostFilter").onchange = render;
+  $("#agencyFilter").onchange = e => { S.agency = e.target.value; render(); };
 }
 function setMonth(m) { S.month = m; $("#monthInput").value = m; render(); }
 
 /** Bonus for one month, worked out per agency exactly like the admin's Referral Bonus page. */
-function monthSummary(month) {
-  const reps = S.reports.filter(r => r.month === month && r.status !== "returned");
+function monthSummary(month, agency = S.agency) {
+  const reps = S.reports.filter(r => r.month === month && r.status !== "returned" && (!agency || (r.agency || "") === agency));
   const byAgency = new Map();
   reps.forEach(r => {
     const ag = r.agency || "";
@@ -96,11 +100,17 @@ function render() {
   if (!S.me || !$("#rName")) return;
   const r = S.me;
   $("#rName").textContent = r.name;
-  $("#rAgency").textContent = r.agency ? `Recruiter · ${agencyName(r.agency)}` : "Recruiter";
-  if (r.agency) $$("[data-agency]").forEach(e => (e.textContent = agencyName(r.agency)));
-  $("#rHosts").textContent = num(S.hosts.length);
-  $("#rAllCoins").textContent = num(sum(S.reports.filter(x => x.status !== "returned"), x => x.coins));
-  $("#rAllPaid").textContent = peso(sum(S.payouts.filter(p => p.status === "released"), p => p.total));
+  const ags = myAgencies();
+  $("#rAgency").textContent = ags.length ? `Recruiter · ${ags.map(agencyName).join(" · ")}` : "Recruiter";
+  // agency filter (only shown when they recruit in more than one agency)
+  const sel = $("#agencyFilter");
+  if (S.agency && !ags.includes(S.agency)) S.agency = "";
+  sel.hidden = ags.length < 2;
+  sel.innerHTML = `<option value="">All agencies</option>` + ags.map(a => `<option value="${a}" ${S.agency === a ? "selected" : ""}>${esc(agencyName(a))}</option>`).join("");
+  const inAg = x => !S.agency || (x.agency || "") === S.agency;
+  $("#rHosts").textContent = num(S.hosts.filter(inAg).length);
+  $("#rAllCoins").textContent = num(sum(S.reports.filter(x => x.status !== "returned" && inAg(x)), x => x.coins));
+  $("#rAllPaid").textContent = peso(sum(S.payouts.filter(p => p.status === "released" && inAg(p)), p => p.total));
 
   const m = monthSummary(S.month);
   const status = m.total === 0 ? '<span class="muted">Nothing earned yet</span>' : m.released ? `${badge("released")} <span class="muted small">${fmtDate(m.releasedAt)}</span>` : badge("pending");
@@ -108,24 +118,38 @@ function render() {
     <div class="stat feature"><div class="stat-label">Total bonus · ${monthLabel(S.month, true)}</div><div class="stat-value">${peso(m.total)}</div><div class="stat-foot">${status}</div></div>
     <div class="stat"><div class="stat-label">Individual bonuses</div><div class="stat-value">${peso(m.individual)}</div><div class="stat-foot">${m.hosts.filter(h => h.bonus > 0).length} hosts earning you a bonus</div></div>
     <div class="stat"><div class="stat-label">Overall bonus</div><div class="stat-value">${peso(m.overall)}</div><div class="stat-foot">${num(m.coins)} coins referred this month</div></div>
-    <div class="stat goldish"><div class="stat-label">Reports in</div><div class="stat-value">${m.hosts.length} / ${S.hosts.filter(h => h.status === "PASSED").length || S.hosts.length}</div><div class="stat-foot">of your hosts this month</div></div>`;
+    <div class="stat goldish"><div class="stat-label">Reports in</div><div class="stat-value">${m.hosts.length} / ${S.hosts.filter(inAg).filter(h => h.status === "PASSED").length || S.hosts.filter(inAg).length}</div><div class="stat-foot">of your hosts this month</div></div>`;
+
+  // By-agency breakdown (bonus is worked out per agency)
+  const showBreak = !S.agency && ags.length > 1;
+  $("#agencyCard").hidden = !showBreak;
+  if (showBreak) {
+    $("#agencyBody").innerHTML = ags.map(a => {
+      const s = monthSummary(S.month, a);
+      return `<tr><td>${agencyBadge(a)}</td><td class="num">${S.hosts.filter(h => (h.agency || "") === a).length}</td><td class="num">${s.hosts.length}</td>
+        <td class="num">${num(s.coins)}</td><td class="num">${peso(s.individual)}</td><td class="num">${peso(s.overall)}</td><td class="num strong">${peso(s.total)}</td>
+        <td>${s.total === 0 ? '<span class="muted">—</span>' : badge(s.released ? "released" : "pending")}</td></tr>`;
+    }).join("");
+  }
 
   // Hosts table: every recruited host, with this month's report if any
   const filter = $("#hostFilter").value;
   const repByHost = new Map(m.hosts.map(h => [h.r.broadcasterId, h]));
   const extra = m.hosts.filter(h => !S.hosts.some(b => b.id === h.r.broadcasterId)); // reported, but since moved
-  const rows = [...S.hosts.map(b => ({ b, h: repByHost.get(b.id) })), ...extra.map(h => ({ b: { userId: h.r.userId, name: h.r.name }, h }))]
+  const rows = [...S.hosts.filter(inAg).map(b => ({ b, h: repByHost.get(b.id) })), ...extra.map(h => ({ b: { userId: h.r.userId, name: h.r.name, agency: h.r.agency }, h }))]
     .filter(({ h }) => !filter || (filter === "reported" ? h : h && h.bonus > 0))
-    .sort((a, b) => (b.h?.r.coins || 0) - (a.h?.r.coins || 0) || userNum(a.b.userId) - userNum(b.b.userId));
-  $("#hostsTitle").textContent = `My hosts · ${monthLabel(S.month)}`;
+    .sort((a, b) => agOrder(a.b.agency || "") - agOrder(b.b.agency || "") || (b.h?.r.coins || 0) - (a.h?.r.coins || 0) || userNum(a.b.userId) - userNum(b.b.userId));
+  $("#hostsTitle").textContent = `My hosts · ${S.agency ? agencyName(S.agency) + " · " : ""}${monthLabel(S.month)}`;
+  $("#agencyCol").hidden = !!S.agency;
   $("#hostBody").innerHTML = rows.length ? rows.map(({ b, h }) => `
     <tr>
+      ${S.agency ? "" : `<td>${agencyBadge(b.agency || "")}</td>`}
       <td class="strong">${esc(b.userId || "—")}</td><td class="strong">${esc(b.name)}</td>
       <td class="num strong">${h ? num(h.r.coins) : "—"}</td><td class="num">${h ? num(h.r.days) : "—"}</td><td class="num">${h ? num(h.r.hours) : "—"}</td>
       <td>${badge(h ? h.r.status : "missing")}</td>
       <td class="num strong">${h && h.bonus ? peso(h.bonus) : '<span class="muted">—</span>'}</td>
     </tr>`).join("")
-    : `<tr class="empty"><td colspan="7">${S.hosts.length ? "No hosts match this filter." : "No hosts are listed under your name yet."}</td></tr>`;
+    : `<tr class="empty"><td colspan="8">${S.hosts.length ? "No hosts match this filter." : "No hosts are listed under your name yet."}</td></tr>`;
 
   // History: every month that has reports
   const months = [...new Set(S.reports.map(x => x.month))].sort().reverse();
@@ -136,12 +160,15 @@ function render() {
   }).join("") : `<tr class="empty"><td colspan="4">No months yet.</td></tr>`;
 
   // Rules
-  const ags = r.agency ? [r.agency] : [...new Set([...S.hosts.map(h => h.agency || ""), ...S.reports.map(x => x.agency || "")])];
-  const show = ags.length ? ags : [""];
-  $("#rulesBox").innerHTML = show.map(a => {
+  const show = S.agency ? [S.agency] : ags.length ? ags : [""];
+  // agencies sharing the same chart are shown once
+  const groups = new Map();
+  show.forEach(a => { const k = JSON.stringify(rulesFrom(S.rules, a)); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(a); });
+  $("#rulesBox").innerHTML = [...groups.values()].map(same => {
+    const a = same[0];
     const ru = rulesFrom(S.rules, a);
     const list = t => t.map(x => `<tr><td>${num(x.min)} coins</td><td class="num strong">${peso(x.bonus).replace(".00", "")}</td></tr>`).join("");
-    return `${show.length > 1 ? `<h4 style="margin:10px 0 4px">${esc(agencyName(a) || "Agency")}</h4>` : ""}
+    return `${groups.size > 1 ? `<h4 style="margin:10px 0 4px">${esc(same.map(agencyName).join(" · "))}</h4>` : ""}
       ${ru.minDays || ru.minHours ? `<p class="small muted">A host counts when they have at least ${ru.minDays} live days and ${ru.minHours} live hours.</p>` : ""}
       <p class="small"><b>Individual</b> — from each host's coins</p>
       <table class="table table-plain"><tbody>${list(ru.individual)}</tbody></table>

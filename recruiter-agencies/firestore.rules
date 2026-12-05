@@ -1,0 +1,105 @@
+rules_version = '2';
+
+// Keep HOST_DOMAIN in sync with HOST_EMAIL_DOMAIN in public/js/firebase-config.js
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function isAdmin() {
+      return signedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+    // A host's SID # comes from their login email: <sid>@hosts.agency-portal.app
+    function isHost() {
+      return signedIn() && request.auth.token.email is string
+        && request.auth.token.email.matches('^[a-z0-9._-]+@hosts[.]agency-portal[.]app$');
+    }
+    function mySid() { return request.auth.token.email.split('@')[0]; }
+    function broadcaster(id) { return get(/databases/$(database)/documents/broadcasters/$(id)).data; }
+    function recruiter(id) { return get(/databases/$(database)/documents/recruiters/$(id)).data; }
+    // Recruiter portal: a login linked to a recruiter may read records of that recruiter's hosts.
+    function myRecruiterLogin() { return get(/databases/$(database)/documents/recruiterLogins/$(request.auth.uid)).data; }
+    // Matches by recruiter name across every agency.
+    function isRecruiterFor(d) {
+      return isHost()
+        && exists(/databases/$(database)/documents/recruiterLogins/$(request.auth.uid))
+        && d.get('recruiter', '') == myRecruiterLogin().name;
+    }
+
+    // Admin accounts are added by hand in the Firebase console.
+    match /admins/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || isAdmin());
+      allow write: if false;
+    }
+
+    match /broadcasters/{id} {
+      allow read: if isAdmin() || (isHost() && resource.data.sid == mySid()) || isRecruiterFor(resource.data);
+      allow create, delete: if isAdmin();
+      allow update: if isAdmin()
+        // Sign-up: a host may claim their own unclaimed roster record — only uid + registeredAt.
+        || (isHost()
+            && resource.data.sid == mySid()
+            && resource.data.get('uid', null) == null
+            && request.resource.data.uid == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['uid', 'registeredAt']));
+    }
+
+    match /reports/{id} {
+      function validHostReport() {
+        let d = request.resource.data;
+        let b = broadcaster(d.broadcasterId);
+        return isHost()
+          && d.sid == mySid() && b.sid == mySid() && b.uid == request.auth.uid
+          && id == d.broadcasterId + '_' + d.month
+          && d.get('agency', '') == b.get('agency', '')
+          && d.get('recruiter', '') == b.get('recruiter', '')
+          && d.get('referralOverride', null) == (resource == null ? null : resource.data.get('referralOverride', null))
+          && d.status == 'submitted'
+          && d.coins is number && d.coins >= 0
+          && d.days is number && d.days >= 0 && d.days <= 31
+          && d.hours is number && d.hours >= 0 && d.hours <= 744;
+      }
+      allow read: if isAdmin() || (isHost() && resource.data.sid == mySid()) || isRecruiterFor(resource.data);
+      allow create: if isAdmin() || validHostReport();
+      allow update: if isAdmin()
+        || (isHost() && resource.data.sid == mySid() && resource.data.status != 'verified' && validHostReport());
+      allow delete: if isAdmin();
+    }
+
+    match /rewards/{id} {
+      allow read: if isAdmin() || (isHost() && resource.data.sid == mySid());
+      allow write: if isAdmin();
+    }
+
+    match /recruiters/{id} {
+      allow read: if isAdmin() || (isHost() && resource.data.get('sid', '') == mySid());
+      allow create, delete: if isAdmin();
+      allow update: if isAdmin()
+        // Sign-up: a recruiter may claim their own unclaimed record — only uid + registeredAt.
+        || (isHost()
+            && resource.data.get('sid', '') == mySid()
+            && resource.data.get('uid', null) == null
+            && request.resource.data.uid == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['uid', 'registeredAt']));
+    }
+    match /recruiterLogins/{uid} {
+      allow read: if isAdmin() || (signedIn() && request.auth.uid == uid);
+      allow create: if isAdmin()
+        || (isHost() && request.auth.uid == uid
+            && recruiter(request.resource.data.recruiterId).get('sid', '') == mySid()
+            && request.resource.data.name == recruiter(request.resource.data.recruiterId).name
+            && request.resource.data.agency == recruiter(request.resource.data.recruiterId).get('agency', '')
+            && request.resource.data.keys().hasOnly(['recruiterId', 'name', 'agency']));
+      allow update, delete: if isAdmin();
+    }
+    match /transactions/{id} { allow read, write: if isAdmin(); }
+    match /referralPayouts/{id} {
+      allow read: if isAdmin() || isRecruiterFor(resource.data);
+      allow write: if isAdmin();
+    }
+    match /settings/{id} {
+      allow read: if signedIn();   // bonus rules are shown to recruiters
+      allow write: if isAdmin();
+    }
+    match /events/{id} { allow read, write: if isAdmin(); }
+  }
+}

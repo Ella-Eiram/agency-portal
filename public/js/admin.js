@@ -30,7 +30,10 @@ const agencyOptions = (sel, { blank = "" } = {}) =>
   (blank ? `<option value="">${esc(blank)}</option>` : "") +
   AGENCIES.map(a => `<option value="${a.id}" ${sel === a.id ? "selected" : ""}>${esc(a.name)}</option>`).join("");
 /** Records visible under the agency switcher (recruiters with no agency show everywhere). */
-const A = list => !S.agency ? S[list] : S[list].filter(x => (list === "recruiters" || list === "events") ? !x.agency || x.agency === S.agency : agencyOf(x) === S.agency);
+const A = list => !S.agency ? S[list] : S[list].filter(x =>
+  list === "recruiters" ? !x.agency || x.agency === S.agency || S.broadcasters.some(b => b.agency === S.agency && norm(b.recruiter) === norm(x.name))
+  : list === "events" ? !x.agency || x.agency === S.agency
+  : agencyOf(x) === S.agency);
 const inMonth = list => A(list).filter(x => x.month === S.month);
 const userNum = id => parseInt(String(id || "").replace(/\D/g, ""), 10) || 0;
 const agOrder = id => { const i = AGENCIES.findIndex(a => a.id === id); return i < 0 ? 99 : i; };
@@ -754,7 +757,7 @@ function mountRecruiters(el) {
       <button class="btn btn-gold" data-act="add">+ Add Recruiter</button>
     </div>
     <div class="card p0"><div class="table-wrap"><table class="table">
-      <thead><tr><th>Recruiter</th><th>Agency</th><th>SID #</th><th>Account</th><th>Contact</th><th class="num">Commission</th><th class="num">Hosts</th><th class="num">Hosts' coins</th><th class="num">Paid this month</th><th class="num">Pending</th><th class="num">Paid all-time</th><th></th></tr></thead>
+      <thead><tr><th>Recruiter</th><th>Hosts in</th><th>SID #</th><th>Account</th><th>Contact</th><th class="num">Commission</th><th class="num">Hosts</th><th class="num">Hosts' coins</th><th class="num">Paid this month</th><th class="num">Pending</th><th class="num">Paid all-time</th><th></th></tr></thead>
       <tbody id="recBody"></tbody></table></div></div>`;
   bindFilter("recSearch", "recSearch", updateRecruiters);
   onAct(el, {
@@ -769,8 +772,7 @@ function mountRecruiters(el) {
       run(async () => {
         const batch = writeBatch(db);
         missing.forEach(name => {
-          const ags = [...new Set(S.broadcasters.filter(b => norm(b.recruiter) === name).map(b => b.agency))];
-          batch.set(doc(collection(db, "recruiters")), { name, agency: ags.length === 1 ? ags[0] || "" : "", contact: "", commissionRate: 0, notes: "", createdAt: serverTimestamp() });
+          batch.set(doc(collection(db, "recruiters")), { name, agency: "", contact: "", commissionRate: 0, notes: "", createdAt: serverTimestamp() });
         });
         await batch.commit();
       }, `Added ${missing.length} recruiters from the roster`);
@@ -787,7 +789,10 @@ function updateRecruiters() {
     const tx = A("transactions").filter(t => t.payeeType === "recruiter" && (t.payeeId === r.id || (!t.payeeId && norm(t.payeeName) === norm(r.name))));
     const done = tx.filter(t => t.status !== "pending");
     return `<tr>
-      <td class="strong">${esc(r.name)}</td><td>${r.agency ? agencyBadge(r.agency) : '<span class="muted">All</span>'}</td>
+      <td class="strong">${esc(r.name)}</td><td>${(() => {
+        const ags = [...new Set(S.broadcasters.filter(b => norm(b.recruiter) === norm(r.name)).map(b => b.agency || ""))].sort((a, b) => agOrder(a) - agOrder(b));
+        return ags.length ? ags.map(agencyBadge).join(" ") : r.agency ? agencyBadge(r.agency) : '<span class="muted">—</span>';
+      })()}</td>
       <td class="mono">${esc(r.sid || "—")}</td><td>${r.uid ? badge("Registered", "ok") : r.sid ? badge("Not yet", "muted") : '<span class="muted small">add SID #</span>'}</td>
       <td>${esc(r.contact || "—")}</td>
       <td class="num">${r.commissionRate ? num(r.commissionRate) + "%" : "—"}</td>
@@ -806,7 +811,7 @@ function recruiterModal(r = null) {
     title: r ? `Edit ${r.name}` : "Add recruiter",
     body: `<div class="form-grid">
       ${field("Name", `<input name="name" value="${esc(v.name)}" required>`, "Must match the RECRUITER name used in the roster.")}
-      ${field("Agency", `<select name="agency">${agencyOptions(v.agency || "", { blank: "All agencies" })}</select>`)}
+      ${field("Main agency (optional)", `<select name="agency">${agencyOptions(v.agency || "", { blank: "All agencies" })}</select>`, "For your reference only — the recruiter always sees their hosts in every agency.")}
       ${field("SID # (StarMaker ID)", `<input name="sid" inputmode="numeric" value="${esc(v.sid || "")}" ${r?.uid ? "readonly" : ""}>`,
         r?.uid ? `Registered — locked. <button type="button" class="linkish small" id="unlinkRec">Unlink account</button>` : "The recruiter signs up and signs in with this.")}
       ${field("Contact", `<input name="contact" value="${esc(v.contact || "")}" placeholder="Phone / GCash / FB">`)}
