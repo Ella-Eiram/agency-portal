@@ -3,6 +3,7 @@ import {
   deleteDoc, writeBatch, serverTimestamp, isAdmin, cleanSid,
 } from "./firebase.js";
 import { AGENCY_NAME, AGENCIES } from "./firebase-config.js";
+import { DEFAULT_RULES, NO_RECRUITER, rulesFrom, tier, slug, hostBonus, recruiterTotals } from "./referral.js";
 import {
   $, $$, esc, peso, num, toast, openModal, closeModal, confirmDialog, formValues, busy, friendlyError,
   currentMonth, shiftMonth, monthLabel, today, fmtDate, normalizeDate, badge, parseCSV, downloadCSV, field,
@@ -19,17 +20,22 @@ const S = {
 const sum = (arr, f) => arr.reduce((t, x) => t + (Number(f(x)) || 0), 0);
 const norm = s => String(s || "").trim().toUpperCase();
 const find = (list, id) => S[list].find(x => x.id === id);
+/** The roster record for a report/reward — by its id, or by SID # if the host was deleted and re-imported. */
+const hostOf = x => find("broadcasters", x?.broadcasterId) || (x?.sid ? S.broadcasters.find(b => b.sid === x.sid) : null);
 /* ---- Agencies ---- */
 const AG = Object.fromEntries(AGENCIES.map(a => [a.id, a]));
 const agencyName = id => AG[id]?.name || "Unassigned";
 const agencyShort = id => AG[id]?.short || "Unassigned";
-const agencyOf = x => x?.agency || find("broadcasters", x?.broadcasterId)?.agency || "";
+const agencyOf = x => x?.agency || hostOf(x)?.agency || "";
 const agencyBadge = id => badge(agencyShort(id), String(id).startsWith("oxymoron") ? "dark" : id ? "gold" : "muted");
 const agencyOptions = (sel, { blank = "" } = {}) =>
   (blank ? `<option value="">${esc(blank)}</option>` : "") +
   AGENCIES.map(a => `<option value="${a.id}" ${sel === a.id ? "selected" : ""}>${esc(a.name)}</option>`).join("");
 /** Records visible under the agency switcher (recruiters with no agency show everywhere). */
-const A = list => !S.agency ? S[list] : S[list].filter(x => (list === "recruiters" || list === "events") ? !x.agency || x.agency === S.agency : agencyOf(x) === S.agency);
+const A = list => !S.agency ? S[list] : S[list].filter(x =>
+  list === "recruiters" ? !x.agency || x.agency === S.agency || S.broadcasters.some(b => b.agency === S.agency && norm(b.recruiter) === norm(x.name))
+  : list === "events" ? !x.agency || x.agency === S.agency
+  : agencyOf(x) === S.agency);
 const inMonth = list => A(list).filter(x => x.month === S.month);
 const userNum = id => parseInt(String(id || "").replace(/\D/g, ""), 10) || 0;
 const agOrder = id => { const i = AGENCIES.findIndex(a => a.id === id); return i < 0 ? 99 : i; };
@@ -62,8 +68,9 @@ let started = false;
 function start() {
   if (started) return;
   started = true;
+  const loaded = new Set();
   COLS.forEach(c => onSnapshot(collection(db, c),
-    snap => { S[c] = snap.docs.map(d => ({ id: d.id, ...d.data() })); refresh(); },
+    snap => { S[c] = snap.docs.map(d => ({ id: d.id, ...d.data() })); loaded.add(c); refresh(); if (loaded.size === COLS.length) scheduleSync(); },
     err => toast(friendlyError(err), "error")));
   $("#agencySelect").innerHTML = agencyOptions(S.agency, { blank: "All agencies" });
   $("#agencySelect").value = AG[S.agency] ? S.agency : (S.agency = "");
@@ -75,6 +82,44 @@ function start() {
   $("#logoutBtn").onclick = () => signOut(auth);
   window.addEventListener("hashchange", route);
   route();
+}
+/** Copies each host's current recruiter + agency onto their reports so recruiters can see them. */
+let syncTimer = null, syncing = false;
+function scheduleSync() { clearTimeout(syncTimer); syncTimer = setTimeout(syncReports, 1500); }
+async function syncReports() {
+  if (syncing) return;
+  const ops = [];
+  const ids = new Set(S.reports.map(r => r.id));
+  S.reports.forEach(r => {
+    const b = hostOf(r);
+    if (!b) return;
+    const want = { broadcasterId: b.id, sid: b.sid, userId: b.userId, name: b.name, recruiter: norm(b.recruiter), agency: b.agency || "" };
+    if (r.broadcasterId !== b.id) {
+      // host was deleted and re-imported: move the report to the new host's id (reports are stored as <hostId>_<month>)
+      const newId = `${b.id}_${r.month}`;
+      if (ids.has(newId)) return; // the host already has a report for that month under the new id — keep both, admin can check
+      ids.add(newId);
+      const { id, ...data } = r;
+      ops.push(bt => bt.set(doc(db, "reports", newId), { ...data, ...want }));
+      ops.push(bt => bt.delete(doc(db, "reports", r.id)));
+    } else if ((r.recruiter ?? null) !== want.recruiter || (r.agency || "") !== want.agency) {
+      ops.push(bt => bt.update(doc(db, "reports", r.id), { recruiter: want.recruiter, agency: want.agency }));
+    }
+  });
+  S.rewards.forEach(w => {
+    const b = hostOf(w);
+    if (b && w.broadcasterId !== b.id) ops.push(bt => bt.update(doc(db, "rewards", w.id), { broadcasterId: b.id, agency: b.agency || "", userId: b.userId, name: b.name }));
+  });
+  if (!ops.length) return;
+  syncing = true;
+  try {
+    for (let i = 0; i < ops.length; i += 450) {
+      const batch = writeBatch(db);
+      ops.slice(i, i + 450).forEach(op => op(batch));
+      await batch.commit();
+    }
+  } catch (e) { console.warn("report sync", e); }
+  finally { syncing = false; }
 }
 function setMonth(m) { S.month = m; $("#monthInput").value = m; header(); refresh(); }
 
@@ -223,17 +268,29 @@ function mountBroadcasters(el) {
       <div class="search"><input id="bSearch" placeholder="Search name, User ID, SID # or recruiter"></div>
       <select id="bStatus"><option value="">All status</option><option>PASSED</option><option>PENDING</option><option>FAILED</option></select>
       <div class="spacer"></div>
+      <button class="btn btn-danger" data-act="delSel" id="delSelBtn" hidden>Delete selected</button>
       <button class="btn btn-outline" data-act="export">Export CSV</button>
       <button class="btn btn-outline" data-act="import">Import CSV</button>
       <button class="btn btn-gold" data-act="add">+ Add Broadcaster</button>
     </div>
     <div class="card p0"><div class="table-wrap"><table class="table">
-      <thead><tr><th>Agency</th><th>User ID</th><th>SID #</th><th>Broadcaster Name</th><th>Recruiter</th><th>Audition Date</th><th>Status</th><th>Contract Date</th><th>Orientation</th><th>Host Level</th><th>Account</th><th></th></tr></thead>
+      <thead><tr><th class="sel"><input type="checkbox" id="bAll" title="Select all shown"></th><th>Agency</th><th>User ID</th><th>SID #</th><th>Broadcaster Name</th><th>Recruiter</th><th>Audition Date</th><th>Status</th><th>Contract Date</th><th>Orientation</th><th>Host Level</th><th>Account</th><th></th></tr></thead>
       <tbody id="bBody"></tbody></table></div></div>
     <p class="muted small" id="bCount"></p>`;
   bindFilter("bSearch", "bSearch", updateBroadcasters);
   bindFilter("bStatus", "bStatus", updateBroadcasters);
+  S.sel = new Set();
+  el.addEventListener("change", e => {
+    if (e.target.id === "bAll") {
+      shownHosts().forEach(b => (e.target.checked ? S.sel.add(b.id) : S.sel.delete(b.id)));
+      updateBroadcasters();
+    } else if (e.target.matches("[data-sel]")) {
+      e.target.checked ? S.sel.add(e.target.dataset.sel) : S.sel.delete(e.target.dataset.sel);
+      updateSelection();
+    }
+  });
   onAct(el, {
+    delSel: () => deleteBroadcasters([...S.sel].map(id => find("broadcasters", id)).filter(Boolean)),
     add: () => broadcasterModal(),
     edit: id => broadcasterModal(find("broadcasters", id)),
     import: () => importModal(),
@@ -243,11 +300,47 @@ function mountBroadcasters(el) {
     ]),
   });
 }
-function updateBroadcasters() {
+function shownHosts() {
   const { bSearch: q, bStatus: st } = S.f;
-  const rows = hostsSorted().filter(b => (!st || b.status === st) && matches(q, b.name, b.userId, b.sid, b.recruiter));
+  return hostsSorted().filter(b => (!st || b.status === st) && matches(q, b.name, b.userId, b.sid, b.recruiter));
+}
+function updateSelection() {
+  const shown = shownHosts();
+  [...S.sel].forEach(id => { if (!find("broadcasters", id)) S.sel.delete(id); });
+  const btn = $("#delSelBtn");
+  btn.hidden = !S.sel.size;
+  btn.textContent = `Delete selected (${S.sel.size})`;
+  const all = $("#bAll");
+  all.checked = shown.length > 0 && shown.every(b => S.sel.has(b.id));
+  all.indeterminate = !all.checked && shown.some(b => S.sel.has(b.id));
+}
+async function deleteBroadcasters(list) {
+  if (!list.length) return;
+  const reg = list.filter(b => b.uid).length;
+  const m = openModal({
+    title: `Delete ${list.length} broadcaster${list.length === 1 ? "" : "s"}?`, size: "sm",
+    body: `<p>This removes them from the roster${S.agency ? ` of <b>${esc(agencyName(S.agency))}</b>` : ""}. Their past reports, rewards and cash flow records are kept.</p>
+      ${reg ? `<div class="alert alert-warn"><b>${reg}</b> of them already registered. If you import them again, use the <b>same SID #</b> and they can keep signing in.</div>` : ""}
+      ${field(`Type DELETE to confirm`, `<input id="delConfirm" autocomplete="off" placeholder="DELETE">`)}`,
+    footer: `<button class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-danger" id="delGo" disabled>Delete ${list.length}</button>`,
+  });
+  $("#delConfirm", m).oninput = e => ($("#delGo", m).disabled = e.target.value.trim().toUpperCase() !== "DELETE");
+  $("#delGo", m).onclick = e => busy(e.target, async () => {
+    for (let i = 0; i < list.length; i += 450) {
+      const batch = writeBatch(db);
+      list.slice(i, i + 450).forEach(b => batch.delete(doc(db, "broadcasters", b.id)));
+      await batch.commit();
+    }
+    S.sel.clear();
+    toast(`Deleted ${list.length} broadcaster${list.length === 1 ? "" : "s"}`);
+    closeModal();
+  }, "Deleting…");
+}
+function updateBroadcasters() {
+  const rows = shownHosts();
   $("#bBody").innerHTML = rows.length ? rows.map(b => `
-    <tr>
+    <tr class="${S.sel.has(b.id) ? "selected" : ""}">
+      <td class="sel"><input type="checkbox" data-sel="${b.id}" ${S.sel.has(b.id) ? "checked" : ""}></td>
       <td>${agencyBadge(b.agency)}</td>
       <td class="strong">${esc(b.userId)}</td>
       <td class="mono">${esc(b.sid)}</td>
@@ -260,8 +353,9 @@ function updateBroadcasters() {
       <td>${b.hostLevel ? badge(b.hostLevel, "dark") : '<span class="muted">—</span>'}</td>
       <td>${b.uid ? badge("Registered", "ok") : badge("Not yet", "muted")}</td>
       <td class="actions"><button class="btn btn-outline btn-sm" data-act="edit" data-id="${b.id}">Edit</button></td>
-    </tr>`).join("") : emptyRow(12, A("broadcasters").length ? "No broadcasters match your search." : "No broadcasters yet. Add one or import your roster CSV.");
-  $("#bCount").textContent = `Showing ${rows.length} of ${A("broadcasters").length} broadcasters${S.agency ? " in " + agencyName(S.agency) : ""}`;
+    </tr>`).join("") : emptyRow(13, A("broadcasters").length ? "No broadcasters match your search." : "No broadcasters yet. Add one or import your roster CSV.");
+  $("#bCount").textContent = `Showing ${rows.length} of ${A("broadcasters").length} broadcasters${S.agency ? " in " + agencyName(S.agency) : ""} · tick the boxes to delete several at once`;
+  updateSelection();
 }
 
 function nextUserId(agency) {
@@ -346,55 +440,96 @@ function importModal() {
     body: `
       <p class="muted">In Google Sheets: <b>File → Download → Comma-separated values (.csv)</b>, then choose the file here.
       Columns used: USER ID, SID #, BROADCASTER NAME, RECRUITER, AUDITION DATE, STATUS, CONTRACT DATE, ORIENTATION, NEW HOST LEVEL.
-      Rows whose SID # is already in the roster are skipped.</p>
+      Hosts are matched by <b>SID #</b>.</p>
       ${field("Import into agency", `<select id="csvAgency">${agencyOptions(S.agency, { blank: S.agency ? "" : "Select agency…" })}</select>`, "Import one branch's sheet at a time.")}
+      <label class="check"><input type="checkbox" id="csvUpdate" checked> Update hosts already in the roster with the new file's details</label>
+      <p class="muted small" style="margin:-6px 0 14px 28px">Keeps their login, reports and rewards. Untick to skip them instead.</p>
       ${field("CSV file", `<input type="file" id="csvFile" accept=".csv,text/csv">`)}
       <div id="csvPreview"></div>`,
     footer: `<button class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-gold" id="impBtn" disabled>Import</button>`,
   });
-  let rows = [];
+  let rows = [], updates = [];
   $("#csvAgency", m).onchange = () => $("#csvFile", m).dispatchEvent(new Event("change"));
+  $("#csvUpdate", m).onchange = () => $("#csvFile", m).dispatchEvent(new Event("change"));
   $("#csvFile", m).onchange = async e => {
     const file = $("#csvFile", m).files[0];
     const agency = $("#csvAgency", m).value;
     if (!file) return;
-    const data = parseCSV(await file.text());
-    const head = (data.shift() || []).map(h => h.toUpperCase().replace(/[^A-Z]/g, ""));
-    const col = (...names) => head.findIndex(h => names.includes(h));
-    const ix = {
-      userId: col("USERID"), sid: col("SID", "SIDNO", "SIDNUMBER"), name: col("BROADCASTERNAME", "NAME"),
-      recruiter: col("RECRUITER"), auditionDate: col("AUDITIONDATE"), status: col("STATUS"),
-      contractDate: col("CONTRACTDATE"), orientation: col("ORIENTATION"), hostLevel: col("NEWHOSTLEVEL", "HOSTLEVEL"),
+    const all = parseCSV(await file.text());
+    const normH = h => String(h || "").toUpperCase().replace(/[^A-Z]/g, "");
+    // the header row is the first row (of the first 15) that has a SID column — skips title rows above it
+    const hIdx = all.slice(0, 15).findIndex(r => r.some(c => /^SID/.test(normH(c))));
+    if (hIdx < 0) { $("#csvPreview", m).innerHTML = `<div class="alert alert-bad">Couldn't find a "SID #" column in the first rows of this file.</div>`; $("#impBtn", m).disabled = true; return; }
+    const rawHead = all[hIdx];
+    const head = rawHead.map(normH);
+    const data = all.slice(hIdx + 1);
+    // exact names first, then "contains" matches
+    const col = (exact, contains = [], not = []) => {
+      let i = head.findIndex(h => exact.includes(h));
+      if (i < 0 && contains.length) i = head.findIndex(h => contains.some(c => h.includes(c)) && !not.some(n => h.includes(n)));
+      return i;
     };
-    if (ix.sid < 0 || ix.name < 0) { $("#csvPreview", m).innerHTML = `<div class="alert alert-bad">Couldn't find the "SID #" and "BROADCASTER NAME" columns.</div>`; return; }
-    const have = new Set(S.broadcasters.map(b => b.sid));
+    const ix = {
+      userId: col(["USERID", "ID"], ["USERID"]),
+      sid: col(["SID", "SIDNO", "SIDNUMBER", "STARMAKERID"], ["SID"]),
+      name: col(["BROADCASTERNAME", "BROADCASTER", "NAME", "HOSTNAME", "HOST"], ["BROADCASTER", "HOSTNAME"]),
+      recruiter: col(["RECRUITER", "REFERREDBY", "RECRUITEDBY", "REFERRER", "RECRUITERNAME", "AGENT"], ["RECRUIT", "REFERREDBY", "REFERRER"], ["BONUS", "TOTAL"]),
+      auditionDate: col(["AUDITIONDATE"], ["AUDITION"]), status: col(["STATUS"], ["STATUS"]),
+      contractDate: col(["CONTRACTDATE"], ["CONTRACT"]), orientation: col(["ORIENTATION"], ["ORIENTATION"]),
+      hostLevel: col(["NEWHOSTLEVEL", "HOSTLEVEL", "LEVEL"], ["LEVEL"]),
+    };
+    if (ix.sid < 0 || ix.name < 0) { $("#csvPreview", m).innerHTML = `<div class="alert alert-bad">Couldn't find the "SID #" and "BROADCASTER NAME" columns.</div>`; $("#impBtn", m).disabled = true; return; }
+    const LBL = { userId: "User ID", sid: "SID #", name: "Name", recruiter: "Recruiter", auditionDate: "Audition date", status: "Status", contractDate: "Contract date", orientation: "Orientation", hostLevel: "Host level" };
+    const colsInfo = `<div class="small muted" style="margin-top:8px"><b>Columns found:</b> ${Object.entries(ix).map(([k, i]) =>
+      i >= 0 ? `${LBL[k]} ← “${esc(rawHead[i].trim())}”` : `<span class="${k === "recruiter" ? "neg" : ""}">${LBL[k]} ✗ not found</span>`).join(" · ")}</div>`;
+    const bySid = new Map(S.broadcasters.map(b => [b.sid, b]));
+    const doUpdate = $("#csvUpdate", m).checked;
+    const seen = new Set();
     if (!AG[agency]) { $("#csvPreview", m).innerHTML = `<div class="alert alert-warn">Choose which agency this sheet belongs to.</div>`; $("#impBtn", m).disabled = true; return; }
     let next = userNum(nextUserId(agency));
     let skipped = 0;
-    rows = [];
+    rows = []; updates = [];
     for (const r of data) {
       const get = k => (ix[k] >= 0 ? String(r[ix[k]] ?? "").trim() : "");
       const sid = cleanSid(get("sid"));
-      if (!sid || !get("name") || have.has(sid)) { skipped++; continue; }
-      have.add(sid);
-      rows.push({
-        agency,
-        userId: get("userId") || "S" + next++, sid, name: get("name").toUpperCase(), recruiter: get("recruiter").toUpperCase(),
+      if (!sid || !get("name") || seen.has(sid)) { skipped++; continue; }
+      seen.add(sid);
+      const d = {
+        agency, sid, name: get("name").toUpperCase(), recruiter: get("recruiter").toUpperCase(),
         auditionDate: normalizeDate(get("auditionDate")), status: (get("status") || "PASSED").toUpperCase(),
         contractDate: normalizeDate(get("contractDate")), orientation: (get("orientation") || "").toUpperCase(),
-        hostLevel: get("hostLevel").toUpperCase(), uid: null,
-      });
+        hostLevel: get("hostLevel").toUpperCase(),
+      };
+      const old = bySid.get(sid);
+      if (old) {
+        if (!doUpdate) { skipped++; continue; }
+        // only overwrite columns the sheet actually has
+        const patch = { agency, name: d.name };
+        ["recruiter", "auditionDate", "status", "contractDate", "orientation", "hostLevel"].forEach(k => { if (ix[k] >= 0) patch[k] = d[k]; });
+        if (get("userId")) patch.userId = get("userId");
+        updates.push({ old, patch });
+      } else {
+        rows.push({ ...d, userId: get("userId") || "S" + next++, uid: null });
+      }
     }
-    $("#csvPreview", m).innerHTML = `<div class="alert alert-ok"><b>${rows.length}</b> new broadcasters ready to import${skipped ? ` · ${skipped} skipped (blank or already in roster)` : ""}.</div>`;
-    $("#impBtn", m).disabled = !rows.length;
+    const moved = updates.filter(u => u.old.agency && u.old.agency !== agency).length;
+    $("#csvPreview", m).innerHTML = `<div class="alert alert-ok"><b>${rows.length}</b> new · <b>${updates.length}</b> to update${skipped ? ` · ${skipped} skipped (blank, repeated${doUpdate ? "" : " or already in roster"})` : ""}.</div>
+      ${ix.recruiter < 0 ? `<div class="alert alert-warn">No recruiter column found, so recruiters won't be filled in. Rename that column in your sheet to <b>RECRUITER</b> and download the CSV again.</div>` : ""}
+      ${colsInfo}
+      ${moved ? `<div class="alert alert-warn">${moved} of the hosts to update are currently in another agency and will be moved to ${esc(agencyName(agency))}.</div>` : ""}`;
+    $("#impBtn", m).disabled = !rows.length && !updates.length;
   };
   $("#impBtn", m).onclick = e => busy(e.target, async () => {
-    for (let i = 0; i < rows.length; i += 450) {
+    const ops = [
+      ...rows.map(r => b => b.set(doc(collection(db, "broadcasters")), { ...r, createdAt: serverTimestamp() })),
+      ...updates.map(({ old, patch }) => b => b.update(doc(db, "broadcasters", old.id), { ...patch, updatedAt: serverTimestamp() })),
+    ];
+    for (let i = 0; i < ops.length; i += 450) {
       const batch = writeBatch(db);
-      rows.slice(i, i + 450).forEach(r => batch.set(doc(collection(db, "broadcasters")), { ...r, createdAt: serverTimestamp() }));
+      ops.slice(i, i + 450).forEach(op => op(batch));
       await batch.commit();
     }
-    toast(`Imported ${rows.length} broadcasters into ${agencyName($("#csvAgency", m).value)}`);
+    toast(`${agencyName($("#csvAgency", m).value)}: ${rows.length} added, ${updates.length} updated`);
     closeModal();
   }, "Importing…");
 }
@@ -480,7 +615,7 @@ function reportModal(b) {
   $("#saveBtn", m).onclick = e => busy(e.target, async () => {
     const d = formValues($(".modal-body", m));
     await setDoc(doc(db, "reports", id), {
-      ...d, broadcasterId: b.id, agency: b.agency || "", sid: b.sid, userId: b.userId, name: b.name, month: S.month,
+      ...d, broadcasterId: b.id, agency: b.agency || "", recruiter: norm(b.recruiter), sid: b.sid, userId: b.userId, name: b.name, month: S.month,
       updatedAt: serverTimestamp(), ...(find("reports", id) ? {} : { createdAt: serverTimestamp(), enteredBy: "admin" }),
     }, { merge: true });
     toast("Report saved");
@@ -640,7 +775,7 @@ function mountRecruiters(el) {
       <button class="btn btn-gold" data-act="add">+ Add Recruiter</button>
     </div>
     <div class="card p0"><div class="table-wrap"><table class="table">
-      <thead><tr><th>Recruiter</th><th>Agency</th><th>Contact</th><th class="num">Commission</th><th class="num">Hosts</th><th class="num">Hosts' coins</th><th class="num">Paid this month</th><th class="num">Pending</th><th class="num">Paid all-time</th><th></th></tr></thead>
+      <thead><tr><th>Recruiter</th><th>Hosts in</th><th>SID #</th><th>Account</th><th>Contact</th><th class="num">Commission</th><th class="num">Hosts</th><th class="num">Hosts' coins</th><th class="num">Paid this month</th><th class="num">Pending</th><th class="num">Paid all-time</th><th></th></tr></thead>
       <tbody id="recBody"></tbody></table></div></div>`;
   bindFilter("recSearch", "recSearch", updateRecruiters);
   onAct(el, {
@@ -655,8 +790,7 @@ function mountRecruiters(el) {
       run(async () => {
         const batch = writeBatch(db);
         missing.forEach(name => {
-          const ags = [...new Set(S.broadcasters.filter(b => norm(b.recruiter) === name).map(b => b.agency))];
-          batch.set(doc(collection(db, "recruiters")), { name, agency: ags.length === 1 ? ags[0] || "" : "", contact: "", commissionRate: 0, notes: "", createdAt: serverTimestamp() });
+          batch.set(doc(collection(db, "recruiters")), { name, agency: "", contact: "", commissionRate: 0, notes: "", createdAt: serverTimestamp() });
         });
         await batch.commit();
       }, `Added ${missing.length} recruiters from the roster`);
@@ -666,14 +800,19 @@ function mountRecruiters(el) {
 function updateRecruiters() {
   const q = S.f.recSearch;
   const reps = inMonth("reports");
-  const rows = [...A("recruiters")].sort((a, b) => String(a.name).localeCompare(b.name)).filter(r => matches(q, r.name, r.contact));
+  const rows = [...A("recruiters")].sort((a, b) => String(a.name).localeCompare(b.name)).filter(r => matches(q, r.name, r.contact, r.sid));
   $("#recBody").innerHTML = rows.length ? rows.map(r => {
     const hosts = A("broadcasters").filter(b => norm(b.recruiter) === norm(r.name));
     const ids = new Set(hosts.map(h => h.id));
     const tx = A("transactions").filter(t => t.payeeType === "recruiter" && (t.payeeId === r.id || (!t.payeeId && norm(t.payeeName) === norm(r.name))));
     const done = tx.filter(t => t.status !== "pending");
     return `<tr>
-      <td class="strong">${esc(r.name)}</td><td>${r.agency ? agencyBadge(r.agency) : '<span class="muted">All</span>'}</td><td>${esc(r.contact || "—")}</td>
+      <td class="strong">${esc(r.name)}</td><td>${(() => {
+        const ags = [...new Set(S.broadcasters.filter(b => norm(b.recruiter) === norm(r.name)).map(b => b.agency || ""))].sort((a, b) => agOrder(a) - agOrder(b));
+        return ags.length ? ags.map(agencyBadge).join(" ") : r.agency ? agencyBadge(r.agency) : '<span class="muted">—</span>';
+      })()}</td>
+      <td class="mono">${esc(r.sid || "—")}</td><td>${r.uid ? badge("Registered", "ok") : r.sid ? badge("Not yet", "muted") : '<span class="muted small">add SID #</span>'}</td>
+      <td>${esc(r.contact || "—")}</td>
       <td class="num">${r.commissionRate ? num(r.commissionRate) + "%" : "—"}</td>
       <td class="num"><button class="linkish" data-act="hosts" data-id="${r.id}">${hosts.length}</button></td>
       <td class="num">${num(sum(reps.filter(x => ids.has(x.broadcasterId)), x => x.coins))}</td>
@@ -682,7 +821,7 @@ function updateRecruiters() {
       <td class="num">${peso(sum(done, t => t.amount))}</td>
       <td><div class="actions"><button class="btn btn-dark btn-sm" data-act="pay" data-id="${r.id}">Record payout</button><button class="btn btn-outline btn-sm" data-act="edit" data-id="${r.id}">Edit</button></div></td>
     </tr>`;
-  }).join("") : emptyRow(10, A("recruiters").length ? "No recruiters match." : "No recruiters yet. Click “Sync from roster” to add everyone from the broadcaster list.");
+  }).join("") : emptyRow(12, A("recruiters").length ? "No recruiters match." : "No recruiters yet. Click “Sync from roster” to add everyone from the broadcaster list.");
 }
 function recruiterModal(r = null) {
   const v = r || { name: "", agency: S.agency, contact: "", commissionRate: 0, notes: "" };
@@ -690,7 +829,9 @@ function recruiterModal(r = null) {
     title: r ? `Edit ${r.name}` : "Add recruiter",
     body: `<div class="form-grid">
       ${field("Name", `<input name="name" value="${esc(v.name)}" required>`, "Must match the RECRUITER name used in the roster.")}
-      ${field("Agency", `<select name="agency">${agencyOptions(v.agency || "", { blank: "All agencies" })}</select>`)}
+      ${field("Main agency (optional)", `<select name="agency">${agencyOptions(v.agency || "", { blank: "All agencies" })}</select>`, "For your reference only — the recruiter always sees their hosts in every agency.")}
+      ${field("SID # (StarMaker ID)", `<input name="sid" inputmode="numeric" value="${esc(v.sid || "")}" ${r?.uid ? "readonly" : ""}>`,
+        r?.uid ? `Registered — locked. <button type="button" class="linkish small" id="unlinkRec">Unlink account</button>` : "The recruiter signs up and signs in with this.")}
       ${field("Contact", `<input name="contact" value="${esc(v.contact || "")}" placeholder="Phone / GCash / FB">`)}
       ${field("Commission rate (%)", `<input name="commissionRate" type="number" min="0" max="100" step="0.1" value="${esc(v.commissionRate || 0)}">`, "For your reference when recording payouts.")}
       <div class="full">${field("Notes", `<textarea name="notes">${esc(v.notes || "")}</textarea>`)}</div></div>`,
@@ -702,14 +843,35 @@ function recruiterModal(r = null) {
     d.name = d.name.toUpperCase();
     if (!d.name) return toast("Name is required.", "error");
     if (S.recruiters.some(x => x.id !== r?.id && norm(x.name) === d.name)) return toast("A recruiter with this name already exists.", "error");
-    if (r) await updateDoc(doc(db, "recruiters", r.id), d);
-    else await addDoc(collection(db, "recruiters"), { ...d, createdAt: serverTimestamp() });
+    d.sid = cleanSid(d.sid);
+    if (d.sid && S.recruiters.some(x => x.id !== r?.id && x.sid === d.sid)) return toast("Another recruiter already uses this SID #.", "error");
+    if (r) {
+      const batch = writeBatch(db);
+      batch.update(doc(db, "recruiters", r.id), d);
+      if (r.uid) batch.set(doc(db, "recruiterLogins", r.uid), { recruiterId: r.id, name: d.name, agency: d.agency || "" });
+      await batch.commit();
+    } else await addDoc(collection(db, "recruiters"), { ...d, uid: null, createdAt: serverTimestamp() });
     toast("Recruiter saved");
     closeModal();
   });
+  $("#unlinkRec", m)?.addEventListener("click", async () => {
+    if (!(await confirmDialog(`Unlink ${r.name}'s login? They lose access to the recruiter portal until they sign up again (if they're not also a host, delete their user in Firebase → Authentication first).`, { okText: "Unlink", danger: true }))) return;
+    run(async () => {
+      const batch = writeBatch(db);
+      batch.update(doc(db, "recruiters", r.id), { uid: null });
+      batch.delete(doc(db, "recruiterLogins", r.uid));
+      await batch.commit();
+      closeModal();
+    }, "Recruiter login unlinked");
+  });
   $("#delBtn", m)?.addEventListener("click", async () => {
     if (!(await confirmDialog(`Delete recruiter ${r.name}? Payout history stays in Cash Flow.`, { okText: "Delete", danger: true }))) return;
-    run(() => deleteDoc(doc(db, "recruiters", r.id)), "Recruiter deleted");
+    run(async () => {
+      const batch = writeBatch(db);
+      batch.delete(doc(db, "recruiters", r.id));
+      if (r.uid) batch.delete(doc(db, "recruiterLogins", r.uid));
+      await batch.commit();
+    }, "Recruiter deleted");
   });
 }
 function hostsOfModal(r) {
@@ -831,29 +993,15 @@ function txModal(t = null, preset = {}) {
 }
 
 /* ============================== Referral bonus ============================== */
-// Lifetime Referral Bonus chart (Oxymoron poster). Editable per agency in "Bonus rules".
-const DEFAULT_RULES = {
-  minDays: 0, minHours: 0,
-  individual: [{ min: 31500, bonus: 300 }, { min: 60000, bonus: 500 }, { min: 90000, bonus: 750 }, { min: 120000, bonus: 1000 }, { min: 180000, bonus: 1500 }],
-  overall: [{ min: 45000, bonus: 100 }, { min: 90000, bonus: 250 }, { min: 300000, bonus: 2000 }, { min: 750000, bonus: 5500 }, { min: 1500000, bonus: 16000 }, { min: 3000000, bonus: 40000 }, { min: 6000000, bonus: 100000 }],
-};
-
 const rulesDoc = () => S.settings.find(x => x.id === "referralRules") || {};
-const rulesFor = agency => rulesDoc()[agency] || DEFAULT_RULES;
-const tier = (tiers, value) => [...(tiers || [])].sort((a, b) => a.min - b.min).reduce((t, x) => (Number(value) >= x.min ? x.bonus : t), 0);
-const slug = s => String(s || "").toUpperCase().replace(/[^A-Z0-9]+/g, "-").replace(/^-|-$/g, "") || "NONE";
-const NO_RECRUITER = "NO RECRUITER";
+const rulesFor = agency => rulesFrom(rulesDoc(), agency);
 
 function computeReferrals() {
   const reps = inMonth("reports").filter(r => r.status !== "returned");
   const hosts = reps.map(r => {
-    const b = find("broadcasters", r.broadcasterId) || {};
+    const b = hostOf(r) || {};
     const agency = agencyOf(r);
-    const rules = rulesFor(agency);
-    const qualified = (Number(r.days) || 0) >= rules.minDays && (Number(r.hours) || 0) >= rules.minHours;
-    const auto = qualified ? tier(rules.individual, r.coins) : 0;
-    const overridden = typeof r.referralOverride === "number";
-    return { r, b, agency, recruiter: norm(b.recruiter) || NO_RECRUITER, qualified, auto, overridden, bonus: overridden ? r.referralOverride : auto };
+    return { r, b, agency, recruiter: norm(b.recruiter) || NO_RECRUITER, ...hostBonus(r, rulesFor(agency)) };
   });
   const groups = new Map();
   hosts.forEach(h => {
