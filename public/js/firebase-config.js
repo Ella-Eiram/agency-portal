@@ -17,6 +17,7 @@ export const AGENCIES = [
   { id: "scq1", name: "SCQ Agency Branch 1", short: "SCQ Branch 1" },
   { id: "scq2", name: "SCQ Agency Branch 2", short: "SCQ Branch 2" },
   { id: "oxymoron", name: "Oxymoron Agency", short: "Oxymoron" },
+  { id: "oxymoron1", name: "Oxymoron Agency - Branch 1", short: "Oxymoron B1" },
 ];
 
 // Hosts sign in with their SID #. Behind the scenes it becomes

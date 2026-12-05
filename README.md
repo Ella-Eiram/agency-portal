@@ -18,6 +18,7 @@ The system manages three agencies, defined in `public/js/firebase-config.js` (`A
 | `scq1` | SCQ Agency Branch 1 |
 | `scq2` | SCQ Agency Branch 2 |
 | `oxymoron` | Oxymoron Agency |
+| `oxymoron1` | Oxymoron Agency - Branch 1 |
 
 - Every broadcaster belongs to one agency. Their reports and rewards are tagged with it automatically.
 - Every money in or money out entry is tagged with an agency.
@@ -36,10 +37,9 @@ The system manages three agencies, defined in `public/js/firebase-config.js` (`A
 
 - **Host table:** User ID, SID #, broadcaster, referred by (the roster's RECRUITER), days, hours, total coins and **individual referral bonus**. It fills in automatically as hosts submit their coins, days and hours. Returned reports aren't counted.
 - **Recruiter performance:** each recruiter's hosts, total referred coins, individual bonuses, **overall bonus** and **total recruiter bonus**, with **Release** (records money out in Cash Flow) and **Undo**.
-- **Bonus rules** (editable per agency, or for all agencies at once). The defaults below were worked out from the August sheet:
-  - A host qualifies with **20+ live days and 40+ live hours**.
-  - Individual bonus by host coins: 30,000 → ₱300 · 60,000 → ₱500 · 90,000 → ₱750 · 150,000 → ₱1,000 · 200,000 → ₱1,500.
-  - Overall bonus by the recruiter's total referred coins: 50,000 → ₱100 · 90,000 → ₱250 · 300,000 → ₱2,000.
+- **Bonus rules** (editable per agency, or for all agencies at once). The defaults follow Oxymoron's **Lifetime Referral Bonus** chart, for all agencies, with no live days or hours requirement:
+  - Individual bonus by a referred host's coins: 31,500 → ₱300 · 60,000 → ₱500 · 90,000 → ₱750 · 120,000 → ₱1,000 · 180,000 → ₱1,500.
+  - Overall bonus by the recruiter's total referred coins: 45,000 → ₱100 · 90,000 → ₱250 · 300,000 → ₱2,000 · 750,000 → ₱5,500 · 1.5M → ₱16,000 · 3M → ₱40,000 · 6M → ₱100,000.
 - **Edit** (per host) or **Adjust** (per recruiter) overrides an amount by hand. Leave the field blank to go back to automatic.
 
 ## How it works
@@ -106,6 +106,10 @@ git push -u origin main
 2. Admin console → **Broadcasters → Import CSV**, choose which agency the sheet belongs to, then choose the file. Import each branch's sheet separately.
 
 The columns it uses are USER ID, SID #, BROADCASTER NAME, RECRUITER, AUDITION DATE, STATUS, CONTRACT DATE, ORIENTATION and NEW HOST LEVEL. Rows whose SID # already exists are skipped. Dates like `12/1/2025` and `12/01/2025` are both accepted.
+
+**Re-importing a newer sheet:** leave **"Update hosts already in the roster"** ticked. Hosts are matched by SID #: existing ones get the new details (and keep their login, reports and rewards), and new ones are added.
+
+**Deleting hosts:** tick the boxes in the Broadcasters table (the top box selects everything shown, so filter by agency or search first), then click **Delete selected** and type DELETE to confirm.
 
 Then click **Recruiters → Sync from roster** to create a record for every recruiter name in the roster.
 

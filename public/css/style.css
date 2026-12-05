@@ -191,6 +191,9 @@ input[readonly] { background: var(--bg-2); color: var(--muted); }
 .table .num { text-align: right; font-variant-numeric: tabular-nums; }
 .table .actions { text-align: right; display: flex; gap: 6px; justify-content: flex-end; }
 .table td.wrap { white-space: normal; min-width: 160px; }
+.table .sel { width: 36px; padding-right: 0; }
+.table .sel input { width: 16px; height: 16px; accent-color: var(--gold); cursor: pointer; vertical-align: middle; }
+.table tr.selected td { background: var(--gold-soft); }
 .table .empty td { text-align: center; color: var(--muted); padding: 36px; }
 .table-plain th { background: transparent; color: var(--muted); border-bottom: 1px solid var(--line); padding: 8px 10px; position: static; }
 .table-plain td { padding: 10px; }

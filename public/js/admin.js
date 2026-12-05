@@ -223,17 +223,29 @@ function mountBroadcasters(el) {
       <div class="search"><input id="bSearch" placeholder="Search name, User ID, SID # or recruiter"></div>
       <select id="bStatus"><option value="">All status</option><option>PASSED</option><option>PENDING</option><option>FAILED</option></select>
       <div class="spacer"></div>
+      <button class="btn btn-danger" data-act="delSel" id="delSelBtn" hidden>Delete selected</button>
       <button class="btn btn-outline" data-act="export">Export CSV</button>
       <button class="btn btn-outline" data-act="import">Import CSV</button>
       <button class="btn btn-gold" data-act="add">+ Add Broadcaster</button>
     </div>
     <div class="card p0"><div class="table-wrap"><table class="table">
-      <thead><tr><th>Agency</th><th>User ID</th><th>SID #</th><th>Broadcaster Name</th><th>Recruiter</th><th>Audition Date</th><th>Status</th><th>Contract Date</th><th>Orientation</th><th>Host Level</th><th>Account</th><th></th></tr></thead>
+      <thead><tr><th class="sel"><input type="checkbox" id="bAll" title="Select all shown"></th><th>Agency</th><th>User ID</th><th>SID #</th><th>Broadcaster Name</th><th>Recruiter</th><th>Audition Date</th><th>Status</th><th>Contract Date</th><th>Orientation</th><th>Host Level</th><th>Account</th><th></th></tr></thead>
       <tbody id="bBody"></tbody></table></div></div>
     <p class="muted small" id="bCount"></p>`;
   bindFilter("bSearch", "bSearch", updateBroadcasters);
   bindFilter("bStatus", "bStatus", updateBroadcasters);
+  S.sel = new Set();
+  el.addEventListener("change", e => {
+    if (e.target.id === "bAll") {
+      shownHosts().forEach(b => (e.target.checked ? S.sel.add(b.id) : S.sel.delete(b.id)));
+      updateBroadcasters();
+    } else if (e.target.matches("[data-sel]")) {
+      e.target.checked ? S.sel.add(e.target.dataset.sel) : S.sel.delete(e.target.dataset.sel);
+      updateSelection();
+    }
+  });
   onAct(el, {
+    delSel: () => deleteBroadcasters([...S.sel].map(id => find("broadcasters", id)).filter(Boolean)),
     add: () => broadcasterModal(),
     edit: id => broadcasterModal(find("broadcasters", id)),
     import: () => importModal(),
@@ -243,11 +255,47 @@ function mountBroadcasters(el) {
     ]),
   });
 }
-function updateBroadcasters() {
+function shownHosts() {
   const { bSearch: q, bStatus: st } = S.f;
-  const rows = hostsSorted().filter(b => (!st || b.status === st) && matches(q, b.name, b.userId, b.sid, b.recruiter));
+  return hostsSorted().filter(b => (!st || b.status === st) && matches(q, b.name, b.userId, b.sid, b.recruiter));
+}
+function updateSelection() {
+  const shown = shownHosts();
+  [...S.sel].forEach(id => { if (!find("broadcasters", id)) S.sel.delete(id); });
+  const btn = $("#delSelBtn");
+  btn.hidden = !S.sel.size;
+  btn.textContent = `Delete selected (${S.sel.size})`;
+  const all = $("#bAll");
+  all.checked = shown.length > 0 && shown.every(b => S.sel.has(b.id));
+  all.indeterminate = !all.checked && shown.some(b => S.sel.has(b.id));
+}
+async function deleteBroadcasters(list) {
+  if (!list.length) return;
+  const reg = list.filter(b => b.uid).length;
+  const m = openModal({
+    title: `Delete ${list.length} broadcaster${list.length === 1 ? "" : "s"}?`, size: "sm",
+    body: `<p>This removes them from the roster${S.agency ? ` of <b>${esc(agencyName(S.agency))}</b>` : ""}. Their past reports, rewards and cash flow records are kept.</p>
+      ${reg ? `<div class="alert alert-warn"><b>${reg}</b> of them already registered. If you import them again, use the <b>same SID #</b> and they can keep signing in.</div>` : ""}
+      ${field(`Type DELETE to confirm`, `<input id="delConfirm" autocomplete="off" placeholder="DELETE">`)}`,
+    footer: `<button class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-danger" id="delGo" disabled>Delete ${list.length}</button>`,
+  });
+  $("#delConfirm", m).oninput = e => ($("#delGo", m).disabled = e.target.value.trim().toUpperCase() !== "DELETE");
+  $("#delGo", m).onclick = e => busy(e.target, async () => {
+    for (let i = 0; i < list.length; i += 450) {
+      const batch = writeBatch(db);
+      list.slice(i, i + 450).forEach(b => batch.delete(doc(db, "broadcasters", b.id)));
+      await batch.commit();
+    }
+    S.sel.clear();
+    toast(`Deleted ${list.length} broadcaster${list.length === 1 ? "" : "s"}`);
+    closeModal();
+  }, "Deleting…");
+}
+function updateBroadcasters() {
+  const rows = shownHosts();
   $("#bBody").innerHTML = rows.length ? rows.map(b => `
-    <tr>
+    <tr class="${S.sel.has(b.id) ? "selected" : ""}">
+      <td class="sel"><input type="checkbox" data-sel="${b.id}" ${S.sel.has(b.id) ? "checked" : ""}></td>
       <td>${agencyBadge(b.agency)}</td>
       <td class="strong">${esc(b.userId)}</td>
       <td class="mono">${esc(b.sid)}</td>
@@ -260,8 +308,9 @@ function updateBroadcasters() {
       <td>${b.hostLevel ? badge(b.hostLevel, "dark") : '<span class="muted">—</span>'}</td>
       <td>${b.uid ? badge("Registered", "ok") : badge("Not yet", "muted")}</td>
       <td class="actions"><button class="btn btn-outline btn-sm" data-act="edit" data-id="${b.id}">Edit</button></td>
-    </tr>`).join("") : emptyRow(12, A("broadcasters").length ? "No broadcasters match your search." : "No broadcasters yet. Add one or import your roster CSV.");
-  $("#bCount").textContent = `Showing ${rows.length} of ${A("broadcasters").length} broadcasters${S.agency ? " in " + agencyName(S.agency) : ""}`;
+    </tr>`).join("") : emptyRow(13, A("broadcasters").length ? "No broadcasters match your search." : "No broadcasters yet. Add one or import your roster CSV.");
+  $("#bCount").textContent = `Showing ${rows.length} of ${A("broadcasters").length} broadcasters${S.agency ? " in " + agencyName(S.agency) : ""} · tick the boxes to delete several at once`;
+  updateSelection();
 }
 
 function nextUserId(agency) {
@@ -346,14 +395,17 @@ function importModal() {
     body: `
       <p class="muted">In Google Sheets: <b>File → Download → Comma-separated values (.csv)</b>, then choose the file here.
       Columns used: USER ID, SID #, BROADCASTER NAME, RECRUITER, AUDITION DATE, STATUS, CONTRACT DATE, ORIENTATION, NEW HOST LEVEL.
-      Rows whose SID # is already in the roster are skipped.</p>
+      Hosts are matched by <b>SID #</b>.</p>
       ${field("Import into agency", `<select id="csvAgency">${agencyOptions(S.agency, { blank: S.agency ? "" : "Select agency…" })}</select>`, "Import one branch's sheet at a time.")}
+      <label class="check"><input type="checkbox" id="csvUpdate" checked> Update hosts already in the roster with the new file's details</label>
+      <p class="muted small" style="margin:-6px 0 14px 28px">Keeps their login, reports and rewards. Untick to skip them instead.</p>
       ${field("CSV file", `<input type="file" id="csvFile" accept=".csv,text/csv">`)}
       <div id="csvPreview"></div>`,
     footer: `<button class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-gold" id="impBtn" disabled>Import</button>`,
   });
-  let rows = [];
+  let rows = [], updates = [];
   $("#csvAgency", m).onchange = () => $("#csvFile", m).dispatchEvent(new Event("change"));
+  $("#csvUpdate", m).onchange = () => $("#csvFile", m).dispatchEvent(new Event("change"));
   $("#csvFile", m).onchange = async e => {
     const file = $("#csvFile", m).files[0];
     const agency = $("#csvAgency", m).value;
@@ -362,39 +414,57 @@ function importModal() {
     const head = (data.shift() || []).map(h => h.toUpperCase().replace(/[^A-Z]/g, ""));
     const col = (...names) => head.findIndex(h => names.includes(h));
     const ix = {
-      userId: col("USERID"), sid: col("SID", "SIDNO", "SIDNUMBER"), name: col("BROADCASTERNAME", "NAME"),
-      recruiter: col("RECRUITER"), auditionDate: col("AUDITIONDATE"), status: col("STATUS"),
+      userId: col("USERID"), sid: col("SID", "SIDNO", "SIDNUMBER"), name: col("BROADCASTERNAME", "BROADCASTER", "NAME"),
+      recruiter: col("RECRUITER", "REFERREDBY"), auditionDate: col("AUDITIONDATE"), status: col("STATUS"),
       contractDate: col("CONTRACTDATE"), orientation: col("ORIENTATION"), hostLevel: col("NEWHOSTLEVEL", "HOSTLEVEL"),
     };
     if (ix.sid < 0 || ix.name < 0) { $("#csvPreview", m).innerHTML = `<div class="alert alert-bad">Couldn't find the "SID #" and "BROADCASTER NAME" columns.</div>`; return; }
-    const have = new Set(S.broadcasters.map(b => b.sid));
+    const bySid = new Map(S.broadcasters.map(b => [b.sid, b]));
+    const doUpdate = $("#csvUpdate", m).checked;
+    const seen = new Set();
     if (!AG[agency]) { $("#csvPreview", m).innerHTML = `<div class="alert alert-warn">Choose which agency this sheet belongs to.</div>`; $("#impBtn", m).disabled = true; return; }
     let next = userNum(nextUserId(agency));
     let skipped = 0;
-    rows = [];
+    rows = []; updates = [];
     for (const r of data) {
       const get = k => (ix[k] >= 0 ? String(r[ix[k]] ?? "").trim() : "");
       const sid = cleanSid(get("sid"));
-      if (!sid || !get("name") || have.has(sid)) { skipped++; continue; }
-      have.add(sid);
-      rows.push({
-        agency,
-        userId: get("userId") || "S" + next++, sid, name: get("name").toUpperCase(), recruiter: get("recruiter").toUpperCase(),
+      if (!sid || !get("name") || seen.has(sid)) { skipped++; continue; }
+      seen.add(sid);
+      const d = {
+        agency, sid, name: get("name").toUpperCase(), recruiter: get("recruiter").toUpperCase(),
         auditionDate: normalizeDate(get("auditionDate")), status: (get("status") || "PASSED").toUpperCase(),
         contractDate: normalizeDate(get("contractDate")), orientation: (get("orientation") || "").toUpperCase(),
-        hostLevel: get("hostLevel").toUpperCase(), uid: null,
-      });
+        hostLevel: get("hostLevel").toUpperCase(),
+      };
+      const old = bySid.get(sid);
+      if (old) {
+        if (!doUpdate) { skipped++; continue; }
+        // only overwrite columns the sheet actually has
+        const patch = { agency, name: d.name };
+        ["recruiter", "auditionDate", "status", "contractDate", "orientation", "hostLevel"].forEach(k => { if (ix[k] >= 0) patch[k] = d[k]; });
+        if (get("userId")) patch.userId = get("userId");
+        updates.push({ old, patch });
+      } else {
+        rows.push({ ...d, userId: get("userId") || "S" + next++, uid: null });
+      }
     }
-    $("#csvPreview", m).innerHTML = `<div class="alert alert-ok"><b>${rows.length}</b> new broadcasters ready to import${skipped ? ` · ${skipped} skipped (blank or already in roster)` : ""}.</div>`;
-    $("#impBtn", m).disabled = !rows.length;
+    const moved = updates.filter(u => u.old.agency && u.old.agency !== agency).length;
+    $("#csvPreview", m).innerHTML = `<div class="alert alert-ok"><b>${rows.length}</b> new · <b>${updates.length}</b> to update${skipped ? ` · ${skipped} skipped (blank, repeated${doUpdate ? "" : " or already in roster"})` : ""}.</div>
+      ${moved ? `<div class="alert alert-warn">${moved} of the hosts to update are currently in another agency and will be moved to ${esc(agencyName(agency))}.</div>` : ""}`;
+    $("#impBtn", m).disabled = !rows.length && !updates.length;
   };
   $("#impBtn", m).onclick = e => busy(e.target, async () => {
-    for (let i = 0; i < rows.length; i += 450) {
+    const ops = [
+      ...rows.map(r => b => b.set(doc(collection(db, "broadcasters")), { ...r, createdAt: serverTimestamp() })),
+      ...updates.map(({ old, patch }) => b => b.update(doc(db, "broadcasters", old.id), { ...patch, updatedAt: serverTimestamp() })),
+    ];
+    for (let i = 0; i < ops.length; i += 450) {
       const batch = writeBatch(db);
-      rows.slice(i, i + 450).forEach(r => batch.set(doc(collection(db, "broadcasters")), { ...r, createdAt: serverTimestamp() }));
+      ops.slice(i, i + 450).forEach(op => op(batch));
       await batch.commit();
     }
-    toast(`Imported ${rows.length} broadcasters into ${agencyName($("#csvAgency", m).value)}`);
+    toast(`${agencyName($("#csvAgency", m).value)}: ${rows.length} added, ${updates.length} updated`);
     closeModal();
   }, "Importing…");
 }
