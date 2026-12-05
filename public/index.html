@@ -28,10 +28,11 @@
     <section class="auth-main">
       <div class="auth-card">
         <h2 class="serif" id="formTitle">Welcome back</h2>
-        <p class="muted" id="formSub">Hosts and recruiters: sign in with your StarMaker SID #.</p>
+        <p class="muted" id="formSub">Sign in with your StarMaker SID #.</p>
 
-        <div class="tabs" role="tablist">
-          <button type="button" class="active" data-tab="host">Host / Recruiter</button>
+        <div class="tabs tabs-3" role="tablist">
+          <button type="button" class="active" data-tab="host">Host</button>
+          <button type="button" data-tab="recruiter">Recruiter</button>
           <button type="button" data-tab="admin">Admin</button>
         </div>
 
@@ -44,12 +45,12 @@
           <label class="field"><span>Password</span>
             <input name="password" type="password" required autocomplete="current-password"></label>
           <button class="btn btn-dark btn-block" type="submit">Sign in</button>
-          <p class="muted small" style="margin-top:16px;text-align:center">New host? <button type="button" class="linkish" data-go="hostSignup">Create your account</button></p>
+          <p class="muted small" style="margin-top:16px;text-align:center"><span data-role-word>New host?</span> <button type="button" class="linkish" data-go="hostSignup">Create your account</button></p>
         </form>
 
         <!-- Host sign up -->
         <form id="hostSignup" hidden autocomplete="off">
-          <div class="alert alert-warn">Use the same SID # as your StarMaker account. It must already be in the agency roster (hosts) or recruiter list (recruiters).</div>
+          <div class="alert alert-warn" id="signupNote">Use the same SID # as your StarMaker account. It must already be in the agency roster.</div>
           <label class="field"><span>StarMaker SID #</span>
             <input name="sid" inputmode="numeric" placeholder="e.g. 62154561503" required></label>
           <label class="field"><span>Create password</span>

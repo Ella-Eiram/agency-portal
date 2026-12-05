@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign in · Agency Portal</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <div class="auth">
+    <section class="auth-side">
+      <div class="brand">
+        <div class="brand-mark">★</div>
+        <div><div class="brand-name" data-agency>Agency Portal</div><div class="brand-sub">Hosts · Recruiters · Payouts</div></div>
+      </div>
+      <div>
+        <h1>Your coins, hours and rewards — <em>all in one place.</em></h1>
+        <p>Hosts submit their monthly coins, live days and live hours. Admins verify, release rewards and track every peso in and out.</p>
+        <div class="auth-points">
+          <div><i>✓</i> Track monthly rewards and event awards</div>
+          <div><i>✓</i> See what's pending and what's released</div>
+          <div><i>✓</i> Recruiters see their hosts and referral bonus</div>
+        </div>
+      </div>
+      <div class="small" style="color:#777">© <span id="yr"></span> <span data-agency>Agency Portal</span></div>
+    </section>
+
+    <section class="auth-main">
+      <div class="auth-card">
+        <h2 class="serif" id="formTitle">Welcome back</h2>
+        <p class="muted" id="formSub">Sign in with your StarMaker SID #.</p>
+
+        <div class="tabs tabs-3" role="tablist">
+          <button type="button" class="active" data-tab="host">Host</button>
+          <button type="button" data-tab="recruiter">Recruiter</button>
+          <button type="button" data-tab="admin">Admin</button>
+        </div>
+
+        <div id="msg"></div>
+
+        <!-- Host sign in -->
+        <form id="hostLogin" autocomplete="on">
+          <label class="field"><span>StarMaker SID #</span>
+            <input name="sid" inputmode="numeric" placeholder="e.g. 62154561503" required autocomplete="username"></label>
+          <label class="field"><span>Password</span>
+            <input name="password" type="password" required autocomplete="current-password"></label>
+          <button class="btn btn-dark btn-block" type="submit">Sign in</button>
+          <p class="muted small" style="margin-top:16px;text-align:center"><span data-role-word>New host?</span> <button type="button" class="linkish" data-go="hostSignup">Create your account</button></p>
+        </form>
+
+        <!-- Host sign up -->
+        <form id="hostSignup" hidden autocomplete="off">
+          <div class="alert alert-warn" id="signupNote">Use the same SID # as your StarMaker account. It must already be in the agency roster.</div>
+          <label class="field"><span>StarMaker SID #</span>
+            <input name="sid" inputmode="numeric" placeholder="e.g. 62154561503" required></label>
+          <label class="field"><span>Create password</span>
+            <input name="password" type="password" minlength="6" required autocomplete="new-password"></label>
+          <label class="field"><span>Confirm password</span>
+            <input name="confirm" type="password" minlength="6" required autocomplete="new-password"></label>
+          <button class="btn btn-gold btn-block" type="submit">Create account</button>
+          <p class="muted small" style="margin-top:16px;text-align:center">Already registered? <button type="button" class="linkish" data-go="hostLogin">Sign in</button></p>
+        </form>
+
+        <!-- Admin sign in -->
+        <form id="adminLogin" hidden>
+          <label class="field"><span>Admin email</span>
+            <input name="email" type="email" required autocomplete="username"></label>
+          <label class="field"><span>Password</span>
+            <input name="password" type="password" required autocomplete="current-password"></label>
+          <button class="btn btn-dark btn-block" type="submit">Sign in as admin</button>
+        </form>
+      </div>
+    </section>
+  </div>
+  <script type="module" src="js/login.js"></script>
+</body>
+</html>

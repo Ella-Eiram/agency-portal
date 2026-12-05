@@ -6,24 +6,50 @@ $$("[data-agency]").forEach(e => (e.textContent = AGENCY_NAME));
 $("#yr").textContent = new Date().getFullYear();
 
 const forms = ["hostLogin", "hostSignup", "adminLogin"];
-const copy = {
-  hostLogin: ["Welcome back", "Hosts and recruiters: sign in with your StarMaker SID #."],
-  hostSignup: ["Create your account", "First time here? Hosts and recruiters register with their SID #."],
+// "host" or "recruiter" — someone who is both picks which portal to open
+let role = localStorage.getItem("loginRole") === "recruiter" ? "recruiter" : "host";
+const PAGE = { host: "host.html", recruiter: "recruiter.html" };
+const copyFor = id => ({
+  hostLogin: [role === "recruiter" ? "Recruiter sign in" : "Welcome back",
+    role === "recruiter" ? "See your recruited hosts and referral bonus. Sign in with your StarMaker SID #." : "Sign in with your StarMaker SID #."],
+  hostSignup: [role === "recruiter" ? "Create your recruiter account" : "Create your account",
+    role === "recruiter" ? "First time here? Register with your StarMaker SID #." : "First time here? Register with your SID #."],
   adminLogin: ["Admin sign in", "Manage hosts, rewards and cash flow."],
-};
+}[id]);
 let working = false;
 
 function show(id) {
   forms.forEach(f => ($("#" + f).hidden = f !== id));
-  $$(".tabs button").forEach(b => b.classList.toggle("active", b.dataset.tab === (id === "adminLogin" ? "admin" : "host")));
-  [$("#formTitle").textContent, $("#formSub").textContent] = copy[id];
+  $$(".tabs button").forEach(b => b.classList.toggle("active", b.dataset.tab === (id === "adminLogin" ? "admin" : role)));
+  [$("#formTitle").textContent, $("#formSub").textContent] = copyFor(id);
+  $("[data-role-word]").textContent = role === "recruiter" ? "New recruiter?" : "New host?";
+  $("#signupNote").textContent = role === "recruiter"
+    ? "Use the same SID # as your StarMaker account. The admin must add it to your recruiter profile first."
+    : "Use the same SID # as your StarMaker account. It must already be in the agency roster.";
+  $("#hostLogin button[type=submit]").textContent = role === "recruiter" ? "Sign in as recruiter" : "Sign in";
   msg("");
+}
+/** Opens the portal for the chosen role; if this SID # doesn't have that role, explains and offers the other. */
+async function goTo(user) {
+  const b = await findMyBroadcaster(user), r = await findMyRecruiter(user);
+  const has = { host: !!b, recruiter: !!r };
+  if (has[role]) return location.replace(PAGE[role]);
+  const other = role === "host" ? "recruiter" : "host";
+  await signOut(auth);
+  working = false;
+  if (has[other]) msg(`This SID # is registered as a ${other}, not a ${role}. Choose the “${other === "host" ? "Host" : "Recruiter"}” tab to sign in.`);
+  else msg("This SID # isn't in the roster or recruiter list. Please contact your admin.");
 }
 function msg(text, type = "bad") {
   $("#msg").innerHTML = text ? `<div class="alert alert-${type}">${esc(text)}</div>` : "";
 }
 
-$$(".tabs button").forEach(b => (b.onclick = () => show(b.dataset.tab === "admin" ? "adminLogin" : "hostLogin")));
+$$(".tabs button").forEach(b => (b.onclick = () => {
+  if (b.dataset.tab !== "admin") { role = b.dataset.tab; localStorage.setItem("loginRole", role); }
+  const onSignup = !$("#hostSignup").hidden && b.dataset.tab !== "admin";
+  show(b.dataset.tab === "admin" ? "adminLogin" : onSignup ? "hostSignup" : "hostLogin");
+}));
+show("hostLogin");
 $$("[data-go]").forEach(b => (b.onclick = () => show(b.dataset.go)));
 
 if (new URLSearchParams(location.search).get("e") === "notadmin") msg("That account is not an admin.");
@@ -33,8 +59,11 @@ onAuthStateChanged(auth, async user => {
   if (!user || working) return;
   try {
     if (await isAdmin(user.uid)) location.replace("admin.html");
-    else if (await findMyBroadcaster(user)) location.replace("host.html");
-    else if (await findMyRecruiter(user)) location.replace("recruiter.html");
+    else {
+      const b = await findMyBroadcaster(user), r = await findMyRecruiter(user);
+      if (role === "recruiter" ? r : b) location.replace(PAGE[role]);
+      else if (b || r) location.replace(b ? PAGE.host : PAGE.recruiter);
+    }
   } catch { /* stay on login */ }
 });
 
@@ -46,7 +75,7 @@ $("#hostLogin").onsubmit = e => {
     msg("");
     try {
       const cred = await signInWithEmailAndPassword(auth, hostEmail(f.sid.value), f.password.value);
-      location.replace((await findMyBroadcaster(cred.user)) ? "host.html" : (await findMyRecruiter(cred.user)) ? "recruiter.html" : "host.html");
+      await goTo(cred.user);
     } catch (err) {
       working = false;
       msg(err.code === "auth/invalid-credential" || err.code === "auth/invalid-login-credentials"
@@ -68,7 +97,9 @@ $("#hostSignup").onsubmit = e => {
       const { b, r } = await registerAccount(f.sid.value, f.password.value);
       msg(b ? `Welcome, ${b.name}! Your account is linked to User ID ${b.userId}.${r ? " You also have the recruiter view." : ""}`
             : `Welcome, ${r.name}! Your recruiter account is ready.`, "ok");
-      setTimeout(() => location.replace(b ? "host.html" : "recruiter.html"), 900);
+      const want = role === "recruiter" ? (r ? "recruiter" : "host") : (b ? "host" : "recruiter");
+      if (want !== role) msg(`Your account is ready, but this SID # is only registered as a ${want}. Opening the ${want} portal…`, "ok");
+      setTimeout(() => location.replace(PAGE[want]), 1200);
     } catch (err) {
       working = false;
       msg(err.code === "auth/email-already-in-use"
