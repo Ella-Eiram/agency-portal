@@ -3,6 +3,7 @@ import {
   deleteDoc, writeBatch, serverTimestamp, isAdmin, cleanSid,
 } from "./firebase.js";
 import { AGENCY_NAME, AGENCIES } from "./firebase-config.js";
+import { DEFAULT_RULES, NO_RECRUITER, rulesFrom, tier, slug, hostBonus, recruiterTotals } from "./referral.js";
 import {
   $, $$, esc, peso, num, toast, openModal, closeModal, confirmDialog, formValues, busy, friendlyError,
   currentMonth, shiftMonth, monthLabel, today, fmtDate, normalizeDate, badge, parseCSV, downloadCSV, field,
@@ -62,8 +63,9 @@ let started = false;
 function start() {
   if (started) return;
   started = true;
+  const loaded = new Set();
   COLS.forEach(c => onSnapshot(collection(db, c),
-    snap => { S[c] = snap.docs.map(d => ({ id: d.id, ...d.data() })); refresh(); },
+    snap => { S[c] = snap.docs.map(d => ({ id: d.id, ...d.data() })); loaded.add(c); refresh(); if (loaded.size === COLS.length) scheduleSync(); },
     err => toast(friendlyError(err), "error")));
   $("#agencySelect").innerHTML = agencyOptions(S.agency, { blank: "All agencies" });
   $("#agencySelect").value = AG[S.agency] ? S.agency : (S.agency = "");
@@ -75,6 +77,28 @@ function start() {
   $("#logoutBtn").onclick = () => signOut(auth);
   window.addEventListener("hashchange", route);
   route();
+}
+/** Copies each host's current recruiter + agency onto their reports so recruiters can see them. */
+let syncTimer = null, syncing = false;
+function scheduleSync() { clearTimeout(syncTimer); syncTimer = setTimeout(syncReports, 1500); }
+async function syncReports() {
+  if (syncing) return;
+  const todo = S.reports.map(r => {
+    const b = find("broadcasters", r.broadcasterId);
+    if (!b) return null;
+    const want = { recruiter: norm(b.recruiter), agency: b.agency || "" };
+    return (r.recruiter ?? null) !== want.recruiter || (r.agency || "") !== want.agency ? { id: r.id, want } : null;
+  }).filter(Boolean);
+  if (!todo.length) return;
+  syncing = true;
+  try {
+    for (let i = 0; i < todo.length; i += 450) {
+      const batch = writeBatch(db);
+      todo.slice(i, i + 450).forEach(t => batch.update(doc(db, "reports", t.id), t.want));
+      await batch.commit();
+    }
+  } catch (e) { console.warn("report sync", e); }
+  finally { syncing = false; }
 }
 function setMonth(m) { S.month = m; $("#monthInput").value = m; header(); refresh(); }
 
@@ -570,7 +594,7 @@ function reportModal(b) {
   $("#saveBtn", m).onclick = e => busy(e.target, async () => {
     const d = formValues($(".modal-body", m));
     await setDoc(doc(db, "reports", id), {
-      ...d, broadcasterId: b.id, agency: b.agency || "", sid: b.sid, userId: b.userId, name: b.name, month: S.month,
+      ...d, broadcasterId: b.id, agency: b.agency || "", recruiter: norm(b.recruiter), sid: b.sid, userId: b.userId, name: b.name, month: S.month,
       updatedAt: serverTimestamp(), ...(find("reports", id) ? {} : { createdAt: serverTimestamp(), enteredBy: "admin" }),
     }, { merge: true });
     toast("Report saved");
@@ -730,7 +754,7 @@ function mountRecruiters(el) {
       <button class="btn btn-gold" data-act="add">+ Add Recruiter</button>
     </div>
     <div class="card p0"><div class="table-wrap"><table class="table">
-      <thead><tr><th>Recruiter</th><th>Agency</th><th>Contact</th><th class="num">Commission</th><th class="num">Hosts</th><th class="num">Hosts' coins</th><th class="num">Paid this month</th><th class="num">Pending</th><th class="num">Paid all-time</th><th></th></tr></thead>
+      <thead><tr><th>Recruiter</th><th>Agency</th><th>SID #</th><th>Account</th><th>Contact</th><th class="num">Commission</th><th class="num">Hosts</th><th class="num">Hosts' coins</th><th class="num">Paid this month</th><th class="num">Pending</th><th class="num">Paid all-time</th><th></th></tr></thead>
       <tbody id="recBody"></tbody></table></div></div>`;
   bindFilter("recSearch", "recSearch", updateRecruiters);
   onAct(el, {
@@ -756,14 +780,16 @@ function mountRecruiters(el) {
 function updateRecruiters() {
   const q = S.f.recSearch;
   const reps = inMonth("reports");
-  const rows = [...A("recruiters")].sort((a, b) => String(a.name).localeCompare(b.name)).filter(r => matches(q, r.name, r.contact));
+  const rows = [...A("recruiters")].sort((a, b) => String(a.name).localeCompare(b.name)).filter(r => matches(q, r.name, r.contact, r.sid));
   $("#recBody").innerHTML = rows.length ? rows.map(r => {
     const hosts = A("broadcasters").filter(b => norm(b.recruiter) === norm(r.name));
     const ids = new Set(hosts.map(h => h.id));
     const tx = A("transactions").filter(t => t.payeeType === "recruiter" && (t.payeeId === r.id || (!t.payeeId && norm(t.payeeName) === norm(r.name))));
     const done = tx.filter(t => t.status !== "pending");
     return `<tr>
-      <td class="strong">${esc(r.name)}</td><td>${r.agency ? agencyBadge(r.agency) : '<span class="muted">All</span>'}</td><td>${esc(r.contact || "—")}</td>
+      <td class="strong">${esc(r.name)}</td><td>${r.agency ? agencyBadge(r.agency) : '<span class="muted">All</span>'}</td>
+      <td class="mono">${esc(r.sid || "—")}</td><td>${r.uid ? badge("Registered", "ok") : r.sid ? badge("Not yet", "muted") : '<span class="muted small">add SID #</span>'}</td>
+      <td>${esc(r.contact || "—")}</td>
       <td class="num">${r.commissionRate ? num(r.commissionRate) + "%" : "—"}</td>
       <td class="num"><button class="linkish" data-act="hosts" data-id="${r.id}">${hosts.length}</button></td>
       <td class="num">${num(sum(reps.filter(x => ids.has(x.broadcasterId)), x => x.coins))}</td>
@@ -772,7 +798,7 @@ function updateRecruiters() {
       <td class="num">${peso(sum(done, t => t.amount))}</td>
       <td><div class="actions"><button class="btn btn-dark btn-sm" data-act="pay" data-id="${r.id}">Record payout</button><button class="btn btn-outline btn-sm" data-act="edit" data-id="${r.id}">Edit</button></div></td>
     </tr>`;
-  }).join("") : emptyRow(10, A("recruiters").length ? "No recruiters match." : "No recruiters yet. Click “Sync from roster” to add everyone from the broadcaster list.");
+  }).join("") : emptyRow(12, A("recruiters").length ? "No recruiters match." : "No recruiters yet. Click “Sync from roster” to add everyone from the broadcaster list.");
 }
 function recruiterModal(r = null) {
   const v = r || { name: "", agency: S.agency, contact: "", commissionRate: 0, notes: "" };
@@ -781,6 +807,8 @@ function recruiterModal(r = null) {
     body: `<div class="form-grid">
       ${field("Name", `<input name="name" value="${esc(v.name)}" required>`, "Must match the RECRUITER name used in the roster.")}
       ${field("Agency", `<select name="agency">${agencyOptions(v.agency || "", { blank: "All agencies" })}</select>`)}
+      ${field("SID # (StarMaker ID)", `<input name="sid" inputmode="numeric" value="${esc(v.sid || "")}" ${r?.uid ? "readonly" : ""}>`,
+        r?.uid ? `Registered — locked. <button type="button" class="linkish small" id="unlinkRec">Unlink account</button>` : "The recruiter signs up and signs in with this.")}
       ${field("Contact", `<input name="contact" value="${esc(v.contact || "")}" placeholder="Phone / GCash / FB">`)}
       ${field("Commission rate (%)", `<input name="commissionRate" type="number" min="0" max="100" step="0.1" value="${esc(v.commissionRate || 0)}">`, "For your reference when recording payouts.")}
       <div class="full">${field("Notes", `<textarea name="notes">${esc(v.notes || "")}</textarea>`)}</div></div>`,
@@ -792,14 +820,35 @@ function recruiterModal(r = null) {
     d.name = d.name.toUpperCase();
     if (!d.name) return toast("Name is required.", "error");
     if (S.recruiters.some(x => x.id !== r?.id && norm(x.name) === d.name)) return toast("A recruiter with this name already exists.", "error");
-    if (r) await updateDoc(doc(db, "recruiters", r.id), d);
-    else await addDoc(collection(db, "recruiters"), { ...d, createdAt: serverTimestamp() });
+    d.sid = cleanSid(d.sid);
+    if (d.sid && S.recruiters.some(x => x.id !== r?.id && x.sid === d.sid)) return toast("Another recruiter already uses this SID #.", "error");
+    if (r) {
+      const batch = writeBatch(db);
+      batch.update(doc(db, "recruiters", r.id), d);
+      if (r.uid) batch.set(doc(db, "recruiterLogins", r.uid), { recruiterId: r.id, name: d.name, agency: d.agency || "" });
+      await batch.commit();
+    } else await addDoc(collection(db, "recruiters"), { ...d, uid: null, createdAt: serverTimestamp() });
     toast("Recruiter saved");
     closeModal();
   });
+  $("#unlinkRec", m)?.addEventListener("click", async () => {
+    if (!(await confirmDialog(`Unlink ${r.name}'s login? They lose access to the recruiter portal until they sign up again (if they're not also a host, delete their user in Firebase → Authentication first).`, { okText: "Unlink", danger: true }))) return;
+    run(async () => {
+      const batch = writeBatch(db);
+      batch.update(doc(db, "recruiters", r.id), { uid: null });
+      batch.delete(doc(db, "recruiterLogins", r.uid));
+      await batch.commit();
+      closeModal();
+    }, "Recruiter login unlinked");
+  });
   $("#delBtn", m)?.addEventListener("click", async () => {
     if (!(await confirmDialog(`Delete recruiter ${r.name}? Payout history stays in Cash Flow.`, { okText: "Delete", danger: true }))) return;
-    run(() => deleteDoc(doc(db, "recruiters", r.id)), "Recruiter deleted");
+    run(async () => {
+      const batch = writeBatch(db);
+      batch.delete(doc(db, "recruiters", r.id));
+      if (r.uid) batch.delete(doc(db, "recruiterLogins", r.uid));
+      await batch.commit();
+    }, "Recruiter deleted");
   });
 }
 function hostsOfModal(r) {
@@ -921,29 +970,15 @@ function txModal(t = null, preset = {}) {
 }
 
 /* ============================== Referral bonus ============================== */
-// Lifetime Referral Bonus chart (Oxymoron poster). Editable per agency in "Bonus rules".
-const DEFAULT_RULES = {
-  minDays: 0, minHours: 0,
-  individual: [{ min: 31500, bonus: 300 }, { min: 60000, bonus: 500 }, { min: 90000, bonus: 750 }, { min: 120000, bonus: 1000 }, { min: 180000, bonus: 1500 }],
-  overall: [{ min: 45000, bonus: 100 }, { min: 90000, bonus: 250 }, { min: 300000, bonus: 2000 }, { min: 750000, bonus: 5500 }, { min: 1500000, bonus: 16000 }, { min: 3000000, bonus: 40000 }, { min: 6000000, bonus: 100000 }],
-};
-
 const rulesDoc = () => S.settings.find(x => x.id === "referralRules") || {};
-const rulesFor = agency => rulesDoc()[agency] || DEFAULT_RULES;
-const tier = (tiers, value) => [...(tiers || [])].sort((a, b) => a.min - b.min).reduce((t, x) => (Number(value) >= x.min ? x.bonus : t), 0);
-const slug = s => String(s || "").toUpperCase().replace(/[^A-Z0-9]+/g, "-").replace(/^-|-$/g, "") || "NONE";
-const NO_RECRUITER = "NO RECRUITER";
+const rulesFor = agency => rulesFrom(rulesDoc(), agency);
 
 function computeReferrals() {
   const reps = inMonth("reports").filter(r => r.status !== "returned");
   const hosts = reps.map(r => {
     const b = find("broadcasters", r.broadcasterId) || {};
     const agency = agencyOf(r);
-    const rules = rulesFor(agency);
-    const qualified = (Number(r.days) || 0) >= rules.minDays && (Number(r.hours) || 0) >= rules.minHours;
-    const auto = qualified ? tier(rules.individual, r.coins) : 0;
-    const overridden = typeof r.referralOverride === "number";
-    return { r, b, agency, recruiter: norm(b.recruiter) || NO_RECRUITER, qualified, auto, overridden, bonus: overridden ? r.referralOverride : auto };
+    return { r, b, agency, recruiter: norm(b.recruiter) || NO_RECRUITER, ...hostBonus(r, rulesFor(agency)) };
   });
   const groups = new Map();
   hosts.forEach(h => {

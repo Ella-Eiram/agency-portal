@@ -27,6 +27,15 @@ The system manages three agencies, defined in `public/js/firebase-config.js` (`A
 - Recruiters can belong to one agency or to **All agencies**.
 - Hosts see their agency's name in their portal.
 
+## Recruiter portal
+
+Recruiters sign in at the same link (**Host / Recruiter** tab) with their StarMaker SID # and see **only their own hosts**:
+their hosts' monthly coins, live days and live hours, their referral bonus each month (individual + overall = total), whether it's **Pending** or **Released**, their bonus history, and the bonus chart.
+
+Setup: **Admin → Recruiters → Edit** → enter the recruiter's **SID #**. The recruiter then chooses **Create your account** and signs up with that SID #.
+Someone who is both a host and a recruiter uses one login and gets a **Host view / Recruiter view** button.
+Host SID #s and host rewards are not shown to recruiters.
+
 ## Calendar
 
 **Admin → Calendar** is a month view for tracking what's happening. Click a day (or **+ Add event**) to add an event with a title, type (Event / PK, Payout / Deadline, Meeting / Orientation, Audition, Other), agency (or all agencies), date, optional end date for events that run several days, optional time, and details. Click any event to edit or delete it. The calendar follows the agency switcher and month picker, and the Dashboard shows the next upcoming events.
@@ -134,9 +143,10 @@ Then click **Recruiters → Sync from roster** to create a record for every recr
 |---|---|
 | `admins/{uid}` | One document per admin (created manually in the console) |
 | `broadcasters` | agency, userId, sid, name, recruiter, auditionDate, status, contractDate, orientation, hostLevel, uid (set when the host signs up) |
-| `reports/{broadcasterId}_{YYYY-MM}` | agency, month, coins, days, hours, notes, status (`submitted` / `verified` / `returned`), adminNote |
+| `recruiterLogins/{uid}` | recruiterId, name, agency — which recruiter a login belongs to |
+| `reports/{broadcasterId}_{YYYY-MM}` | agency, recruiter, month, coins, days, hours, notes, status (`submitted` / `verified` / `returned`), adminNote |
 | `rewards` | agency, broadcasterId, month, type (`monthly` / `event`), title, amount, status (`pending` / `released`), releasedAt |
-| `recruiters` | name, agency (blank = all), contact, commissionRate, notes |
+| `recruiters` | name, sid, uid, agency (blank = all), contact, commissionRate, notes |
 | `referralPayouts/{agency}_{YYYY-MM}_{RECRUITER}` | recruiter, individual, overall, total, status, overallOverride |
 | `events` | title, type, agency (blank = all), date, endDate, time, notes |
 | `settings/referralRules` | bonus rules per agency |

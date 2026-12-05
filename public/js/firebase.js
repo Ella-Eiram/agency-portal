@@ -46,20 +46,41 @@ export async function findMyBroadcaster(user) {
   return snap.empty ? null : { id: snap.docs[0].id, ...snap.docs[0].data() };
 }
 
+/** Finds the recruiter record whose SID # matches the signed-in user. */
+export async function findMyRecruiter(user) {
+  const sid = sidFromUser(user);
+  if (!sid) return null;
+  const snap = await getDocs(query(collection(db, "recruiters"), where("sid", "==", sid), limit(1)));
+  return snap.empty ? null : { id: snap.docs[0].id, ...snap.docs[0].data() };
+}
+
+/** Links a recruiter record to this login (and records which recruiter the login belongs to). */
+export async function claimRecruiter(user, r) {
+  const batch = writeBatch(db);
+  batch.update(doc(db, "recruiters", r.id), { uid: user.uid, registeredAt: serverTimestamp() });
+  batch.set(doc(db, "recruiterLogins", user.uid), { recruiterId: r.id, name: r.name, agency: r.agency || "" });
+  await batch.commit();
+}
+
 /**
- * Host sign-up: creates the login, then checks the SID against the roster.
- * If the SID isn't in the roster (or is already claimed) the new login is removed again.
+ * Sign-up for hosts AND recruiters: creates the login, then looks for the SID # in the
+ * broadcaster roster and the recruiter list. If it's in neither (or already claimed) the login is removed again.
  */
-export async function registerHost(sid, password) {
+export async function registerAccount(sid, password) {
   const cred = await createUserWithEmailAndPassword(auth, hostEmail(sid), password);
+  const user = cred.user;
   try {
-    const b = await findMyBroadcaster(cred.user);
-    if (!b) throw Object.assign(new Error("This SID # is not in the agency roster yet. Please contact your admin."), { code: "app/not-in-roster" });
-    if (b.uid && b.uid !== cred.user.uid) throw Object.assign(new Error("This SID # is already registered. Please sign in or contact your admin."), { code: "app/claimed" });
-    await updateDoc(doc(db, "broadcasters", b.id), { uid: cred.user.uid, registeredAt: serverTimestamp() });
-    return b;
+    const b = await findMyBroadcaster(user);
+    const r = await findMyRecruiter(user);
+    const bOk = b && (!b.uid || b.uid === user.uid);
+    const rOk = r && (!r.uid || r.uid === user.uid);
+    if (!b && !r) throw Object.assign(new Error("This SID # is not in the agency roster or recruiter list yet. Please contact your admin."), { code: "app/not-in-roster" });
+    if (!bOk && !rOk) throw Object.assign(new Error("This SID # is already registered. Please sign in or contact your admin."), { code: "app/claimed" });
+    if (bOk && !b.uid) await updateDoc(doc(db, "broadcasters", b.id), { uid: user.uid, registeredAt: serverTimestamp() });
+    if (rOk && !r.uid) await claimRecruiter(user, r);
+    return { b: bOk ? b : null, r: rOk ? r : null };
   } catch (e) {
-    await deleteUser(cred.user).catch(() => signOut(auth));
+    await deleteUser(user).catch(() => signOut(auth));
     throw e;
   }
 }

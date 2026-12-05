@@ -1,4 +1,4 @@
-import { auth, signInWithEmailAndPassword, signOut, onAuthStateChanged, hostEmail, isAdmin, registerHost, findMyBroadcaster, cleanSid } from "./firebase.js";
+import { auth, signInWithEmailAndPassword, signOut, onAuthStateChanged, hostEmail, isAdmin, registerAccount, findMyBroadcaster, findMyRecruiter, cleanSid } from "./firebase.js";
 import { AGENCY_NAME } from "./firebase-config.js";
 import { $, $$, esc, busy, friendlyError } from "./ui.js";
 
@@ -7,8 +7,8 @@ $("#yr").textContent = new Date().getFullYear();
 
 const forms = ["hostLogin", "hostSignup", "adminLogin"];
 const copy = {
-  hostLogin: ["Welcome back", "Sign in with your StarMaker SID #."],
-  hostSignup: ["Create your account", "First time here? Register with your SID #."],
+  hostLogin: ["Welcome back", "Hosts and recruiters: sign in with your StarMaker SID #."],
+  hostSignup: ["Create your account", "First time here? Hosts and recruiters register with their SID #."],
   adminLogin: ["Admin sign in", "Manage hosts, rewards and cash flow."],
 };
 let working = false;
@@ -34,6 +34,7 @@ onAuthStateChanged(auth, async user => {
   try {
     if (await isAdmin(user.uid)) location.replace("admin.html");
     else if (await findMyBroadcaster(user)) location.replace("host.html");
+    else if (await findMyRecruiter(user)) location.replace("recruiter.html");
   } catch { /* stay on login */ }
 });
 
@@ -44,8 +45,8 @@ $("#hostLogin").onsubmit = e => {
   busy(f.querySelector("button[type=submit]"), async () => {
     msg("");
     try {
-      await signInWithEmailAndPassword(auth, hostEmail(f.sid.value), f.password.value);
-      location.replace("host.html");
+      const cred = await signInWithEmailAndPassword(auth, hostEmail(f.sid.value), f.password.value);
+      location.replace((await findMyBroadcaster(cred.user)) ? "host.html" : (await findMyRecruiter(cred.user)) ? "recruiter.html" : "host.html");
     } catch (err) {
       working = false;
       msg(err.code === "auth/invalid-credential" || err.code === "auth/invalid-login-credentials"
@@ -64,9 +65,10 @@ $("#hostSignup").onsubmit = e => {
   busy(f.querySelector("button[type=submit]"), async () => {
     msg("");
     try {
-      const b = await registerHost(f.sid.value, f.password.value);
-      msg(`Welcome, ${b.name}! Your account is linked to User ID ${b.userId}.`, "ok");
-      setTimeout(() => location.replace("host.html"), 900);
+      const { b, r } = await registerAccount(f.sid.value, f.password.value);
+      msg(b ? `Welcome, ${b.name}! Your account is linked to User ID ${b.userId}.${r ? " You also have the recruiter view." : ""}`
+            : `Welcome, ${r.name}! Your recruiter account is ready.`, "ok");
+      setTimeout(() => location.replace(b ? "host.html" : "recruiter.html"), 900);
     } catch (err) {
       working = false;
       msg(err.code === "auth/email-already-in-use"

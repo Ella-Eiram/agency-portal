@@ -1,6 +1,6 @@
 import {
   auth, db, onAuthStateChanged, signOut, collection, doc, onSnapshot, query, where, setDoc, updateDoc,
-  serverTimestamp, isAdmin, findMyBroadcaster, sidFromUser, EmailAuthProvider, reauthenticateWithCredential, updatePassword,
+  serverTimestamp, isAdmin, findMyBroadcaster, findMyRecruiter, sidFromUser, EmailAuthProvider, reauthenticateWithCredential, updatePassword,
 } from "./firebase.js";
 import { AGENCY_NAME, AGENCIES } from "./firebase-config.js";
 import { $, $$, esc, peso, num, toast, openModal, closeModal, busy, friendlyError, currentMonth, monthLabel, fmtDate, badge, formValues, field } from "./ui.js";
@@ -18,11 +18,15 @@ onAuthStateChanged(auth, async user => {
   try {
     if (await isAdmin(user.uid)) return location.replace("admin.html");
     const me = await findMyBroadcaster(user);
-    if (!me) return notLinked("Your SID # is no longer in the agency roster. Please contact your admin.");
+    if (!me) {
+      if (await findMyRecruiter(user)) return location.replace("recruiter.html");
+      return notLinked("Your SID # is no longer in the agency roster. Please contact your admin.");
+    }
     if (me.uid && me.uid !== user.uid) return notLinked("This SID # is linked to a different login. Please contact your admin.");
     if (!me.uid) await updateDoc(doc(db, "broadcasters", me.id), { uid: user.uid, registeredAt: serverTimestamp() });
     S.sid = sidFromUser(user);
     mount();
+    findMyRecruiter(user).then(r => { if (r && (!r.uid || r.uid === user.uid)) $("#roleBtn").hidden = false; }).catch(() => {});
     onSnapshot(doc(db, "broadcasters", me.id), s => { if (s.exists()) { S.me = { id: s.id, ...s.data() }; renderProfile(); } });
     onSnapshot(query(collection(db, "reports"), where("sid", "==", S.sid)), s => { S.reports = s.docs.map(d => ({ id: d.id, ...d.data() })); renderReports(); });
     onSnapshot(query(collection(db, "rewards"), where("sid", "==", S.sid)), s => { S.rewards = s.docs.map(d => ({ id: d.id, ...d.data() })); renderRewards(); });
@@ -111,7 +115,7 @@ function submitReport(e) {
   busy($("#submitBtn"), async () => {
     const b = S.me;
     await setDoc(doc(db, "reports", `${b.id}_${d.month}`), {
-      broadcasterId: b.id, agency: b.agency || "", sid: b.sid, userId: b.userId, name: b.name, month: d.month,
+      broadcasterId: b.id, agency: b.agency || "", recruiter: b.recruiter || "", sid: b.sid, userId: b.userId, name: b.name, month: d.month,
       coins: d.coins, days: d.days, hours: d.hours, notes: d.notes,
       status: "submitted", updatedAt: serverTimestamp(),
     }, { merge: true });
