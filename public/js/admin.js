@@ -410,15 +410,33 @@ function importModal() {
     const file = $("#csvFile", m).files[0];
     const agency = $("#csvAgency", m).value;
     if (!file) return;
-    const data = parseCSV(await file.text());
-    const head = (data.shift() || []).map(h => h.toUpperCase().replace(/[^A-Z]/g, ""));
-    const col = (...names) => head.findIndex(h => names.includes(h));
-    const ix = {
-      userId: col("USERID"), sid: col("SID", "SIDNO", "SIDNUMBER"), name: col("BROADCASTERNAME", "BROADCASTER", "NAME"),
-      recruiter: col("RECRUITER", "REFERREDBY"), auditionDate: col("AUDITIONDATE"), status: col("STATUS"),
-      contractDate: col("CONTRACTDATE"), orientation: col("ORIENTATION"), hostLevel: col("NEWHOSTLEVEL", "HOSTLEVEL"),
+    const all = parseCSV(await file.text());
+    const normH = h => String(h || "").toUpperCase().replace(/[^A-Z]/g, "");
+    // the header row is the first row (of the first 15) that has a SID column — skips title rows above it
+    const hIdx = all.slice(0, 15).findIndex(r => r.some(c => /^SID/.test(normH(c))));
+    if (hIdx < 0) { $("#csvPreview", m).innerHTML = `<div class="alert alert-bad">Couldn't find a "SID #" column in the first rows of this file.</div>`; $("#impBtn", m).disabled = true; return; }
+    const rawHead = all[hIdx];
+    const head = rawHead.map(normH);
+    const data = all.slice(hIdx + 1);
+    // exact names first, then "contains" matches
+    const col = (exact, contains = [], not = []) => {
+      let i = head.findIndex(h => exact.includes(h));
+      if (i < 0 && contains.length) i = head.findIndex(h => contains.some(c => h.includes(c)) && !not.some(n => h.includes(n)));
+      return i;
     };
-    if (ix.sid < 0 || ix.name < 0) { $("#csvPreview", m).innerHTML = `<div class="alert alert-bad">Couldn't find the "SID #" and "BROADCASTER NAME" columns.</div>`; return; }
+    const ix = {
+      userId: col(["USERID", "ID"], ["USERID"]),
+      sid: col(["SID", "SIDNO", "SIDNUMBER", "STARMAKERID"], ["SID"]),
+      name: col(["BROADCASTERNAME", "BROADCASTER", "NAME", "HOSTNAME", "HOST"], ["BROADCASTER", "HOSTNAME"]),
+      recruiter: col(["RECRUITER", "REFERREDBY", "RECRUITEDBY", "REFERRER", "RECRUITERNAME", "AGENT"], ["RECRUIT", "REFERREDBY", "REFERRER"], ["BONUS", "TOTAL"]),
+      auditionDate: col(["AUDITIONDATE"], ["AUDITION"]), status: col(["STATUS"], ["STATUS"]),
+      contractDate: col(["CONTRACTDATE"], ["CONTRACT"]), orientation: col(["ORIENTATION"], ["ORIENTATION"]),
+      hostLevel: col(["NEWHOSTLEVEL", "HOSTLEVEL", "LEVEL"], ["LEVEL"]),
+    };
+    if (ix.sid < 0 || ix.name < 0) { $("#csvPreview", m).innerHTML = `<div class="alert alert-bad">Couldn't find the "SID #" and "BROADCASTER NAME" columns.</div>`; $("#impBtn", m).disabled = true; return; }
+    const LBL = { userId: "User ID", sid: "SID #", name: "Name", recruiter: "Recruiter", auditionDate: "Audition date", status: "Status", contractDate: "Contract date", orientation: "Orientation", hostLevel: "Host level" };
+    const colsInfo = `<div class="small muted" style="margin-top:8px"><b>Columns found:</b> ${Object.entries(ix).map(([k, i]) =>
+      i >= 0 ? `${LBL[k]} ← “${esc(rawHead[i].trim())}”` : `<span class="${k === "recruiter" ? "neg" : ""}">${LBL[k]} ✗ not found</span>`).join(" · ")}</div>`;
     const bySid = new Map(S.broadcasters.map(b => [b.sid, b]));
     const doUpdate = $("#csvUpdate", m).checked;
     const seen = new Set();
@@ -451,6 +469,8 @@ function importModal() {
     }
     const moved = updates.filter(u => u.old.agency && u.old.agency !== agency).length;
     $("#csvPreview", m).innerHTML = `<div class="alert alert-ok"><b>${rows.length}</b> new · <b>${updates.length}</b> to update${skipped ? ` · ${skipped} skipped (blank, repeated${doUpdate ? "" : " or already in roster"})` : ""}.</div>
+      ${ix.recruiter < 0 ? `<div class="alert alert-warn">No recruiter column found, so recruiters won't be filled in. Rename that column in your sheet to <b>RECRUITER</b> and download the CSV again.</div>` : ""}
+      ${colsInfo}
       ${moved ? `<div class="alert alert-warn">${moved} of the hosts to update are currently in another agency and will be moved to ${esc(agencyName(agency))}.</div>` : ""}`;
     $("#impBtn", m).disabled = !rows.length && !updates.length;
   };
