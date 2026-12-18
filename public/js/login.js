@@ -123,3 +123,31 @@ $("#adminLogin").onsubmit = e => {
     } catch (err) { working = false; msg(friendlyError(err)); }
   }, "Signing in…");
 };
+
+/* ---- "Get the app" box ---- */
+const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone;
+const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+let deferredPrompt = null;
+if (!standalone) {
+  window.addEventListener("beforeinstallprompt", e => {
+    e.preventDefault();
+    deferredPrompt = e;
+    $("#installBox").hidden = false;
+  });
+  if (isIOS) {
+    $("#installBox").hidden = false;
+    $("#installHint").innerHTML = "On iPhone: tap <b>Share</b> <span aria-hidden=\"true\">⬆︎</span> then <b>Add to Home Screen</b>.";
+    $("#installBtn").textContent = "How?";
+  }
+  $("#installBtn").onclick = async () => {
+    if (deferredPrompt) {
+      deferredPrompt.prompt();
+      const { outcome } = await deferredPrompt.userChoice;
+      deferredPrompt = null;
+      if (outcome === "accepted") $("#installBox").hidden = true;
+    } else {
+      msg("To install: on iPhone tap Share then “Add to Home Screen”. On Android open the browser menu (⋮) then “Install app” or “Add to Home screen”.", "ok");
+    }
+  };
+  window.addEventListener("appinstalled", () => ($("#installBox").hidden = true));
+}

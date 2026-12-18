@@ -67,6 +67,16 @@ Everything updates in real time: when a host submits a report, it appears on the
 
 ---
 
+## Mobile app (Android and iPhone)
+
+The portal is an installable app (PWA): it has its own icon, opens full screen, and keeps working briefly if the connection drops.
+Updates appear automatically after every `firebase deploy`, so nobody needs to reinstall.
+
+- **Android (Chrome):** open the link → tap **Install** in the "Get the app" box (or menu ⋮ → **Install app**).
+- **iPhone (Safari):** open the link → **Share** → **Add to Home Screen**.
+
+Play Store / App Store versions can be generated from the live site at <https://www.pwabuilder.com> (see the chat instructions). Both stores require a developer account.
+
 ## Setup (about 10 minutes)
 
 ### 1. Create the Firebase project

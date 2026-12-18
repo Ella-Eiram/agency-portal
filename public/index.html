@@ -2,8 +2,16 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Sign in · Agency Portal</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <meta name="theme-color" content="#0e0e0e">
+  <link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Agency Portal">
   <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
@@ -60,6 +68,13 @@
           <button class="btn btn-gold btn-block" type="submit">Create account</button>
           <p class="muted small" style="margin-top:16px;text-align:center">Already registered? <button type="button" class="linkish" data-go="hostLogin">Sign in</button></p>
         </form>
+
+        <!-- Install the app -->
+        <div class="install-box" id="installBox" hidden>
+          <div class="install-icon"><img src="/icons/icon-192.png" alt=""></div>
+          <div class="install-text"><b>Get the app</b><span id="installHint">Install Agency Portal on this device.</span></div>
+          <button type="button" class="btn btn-gold btn-sm" id="installBtn">Install</button>
+        </div>
 
         <!-- Admin sign in -->
         <form id="adminLogin" hidden>

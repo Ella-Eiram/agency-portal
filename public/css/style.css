@@ -117,6 +117,13 @@ input[readonly] { background: var(--bg-2); color: var(--muted); }
 .alert-warn { background: var(--warn-bg); color: var(--warn); }
 .alert-ok { background: var(--ok-bg); color: var(--ok); }
 
+/* ---------- Install app box ---------- */
+.install-box { display: flex; gap: 12px; align-items: center; margin-top: 22px; padding: 12px; border: 1.5px dashed #d9c77f; border-radius: 14px; background: var(--gold-soft); }
+.install-icon img { width: 42px; height: 42px; border-radius: 10px; display: block; }
+.install-text { flex: 1; display: flex; flex-direction: column; font-size: 13px; line-height: 1.35; }
+.install-text b { color: var(--black); }
+.install-text span { color: var(--muted); }
+
 /* ---------- Brand ---------- */
 .brand { display: flex; gap: 12px; align-items: center; }
 .brand-mark {
@@ -298,6 +305,7 @@ input[readonly] { background: var(--bg-2); color: var(--muted); }
 
 /* ---------- Host portal ---------- */
 .host-top { background: var(--black); color: #fff; }
+.host-top { padding-top: env(safe-area-inset-top); }
 .host-top .inner { max-width: 1120px; margin: 0 auto; padding: 14px 24px; display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .host-top .actions { display: flex; gap: 8px; }
 .host-top .btn-outline { background: transparent; color: #eee; border-color: #333; }
@@ -328,12 +336,12 @@ input[readonly] { background: var(--bg-2); color: var(--muted); }
 }
 @media (max-width: 900px) {
   .auth { grid-template-columns: 1fr; }
-  .auth-side { padding: 32px 24px; }
+  .auth-side { padding: 32px 24px; padding-top: max(32px, env(safe-area-inset-top)); gap: 22px; }
   .auth-side h1 { font-size: 30px; }
   .auth-points { display: none; }
   .app { grid-template-columns: minmax(0, 1fr); }
   .sidebar { min-width: 0; }
-  .sidebar { position: sticky; z-index: 10; height: auto; padding: 12px; flex-direction: row; align-items: center; gap: 10px; }
+  .sidebar { position: sticky; z-index: 10; height: auto; padding: 12px; padding-top: max(12px, env(safe-area-inset-top)); flex-direction: row; align-items: center; gap: 10px; }
   .sidebar .brand { border: 0; padding: 0; margin: 0; }
   .sidebar .brand-sub, .sidebar .brand-name { display: none; }
   .sidebar .brand-mark { width: 34px; height: 34px; }

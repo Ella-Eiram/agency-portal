@@ -211,3 +211,8 @@ export function downloadCSV(filename, rows) {
 export function field(label, control, hint = "") {
   return `<label class="field"><span>${esc(label)}</span>${control}${hint ? `<small>${hint}</small>` : ""}</label>`;
 }
+
+// Installable app: register the service worker on every page.
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => navigator.serviceWorker.register("/sw.js").catch(() => {}));
+}
